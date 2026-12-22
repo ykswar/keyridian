@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { after, before, test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import pg from 'pg';
 import { buildApp } from '../src/app.ts';
 import { currentStep, totpAt } from '../src/totp.ts';
-import { addPerson, startServer, until } from './helpers.ts';
+import { addPerson, adminQuery, pgTarget, startServer, until } from './helpers.ts';
 import type { Client } from './helpers.ts';
 
 let server: Awaited<ReturnType<typeof startServer>>;
@@ -22,7 +24,7 @@ test('setup needs the token and works once', async () => {
 });
 
 test('every route but the public ones refuses a caller without a login', async () => {
-  const paths = ['/api/requests', '/api/records', '/api/assets', '/api/credentials', '/api/policies', '/api/users', '/api/roles', '/api/health', '/api/audit', '/api/audit/export.csv', '/api/reports', '/api/settings', '/api/dashboard', '/api/search?q=a'];
+  const paths = ['/api/requests', '/api/records', '/api/assets', '/api/credentials', '/api/policies', '/api/users', '/api/roles', '/api/health', '/api/audit', '/api/audit/export.csv', '/api/reports', '/api/settings', '/api/dashboard', '/api/search?q=a', '/api/enclaves', '/api/archetypes', '/api/command-rules', '/api/commands', '/api/commands/export.csv', '/api/matrix', '/api/matrix/export.csv'];
   for (const path of paths) assert.equal((await server.client().call('GET', path)).status, 401, path);
 });
 
@@ -37,7 +39,7 @@ test('each role reaches only its own menus', async () => {
   const { client: user } = await addPerson(server, admin, 'plain', 'User');
   const { client: auditor } = await addPerson(server, admin, 'auditor', 'Auditor');
   const status = async (c: Client, method: string, path: string, body?: unknown) => (await c.call(method, path, body)).status;
-  for (const path of ['/api/assets', '/api/credentials', '/api/users', '/api/audit', '/api/settings', '/api/health', '/api/reports']) assert.equal(await status(user, 'GET', path), 403, path);
+  for (const path of ['/api/assets', '/api/credentials', '/api/users', '/api/audit', '/api/settings', '/api/health', '/api/reports', '/api/enclaves', '/api/command-rules', '/api/commands', '/api/matrix']) assert.equal(await status(user, 'GET', path), 403, path);
   assert.equal(await status(auditor, 'GET', '/api/audit'), 200);
   assert.equal(await status(auditor, 'POST', '/api/assets', {}), 403);
   assert.equal(await status(auditor, 'POST', '/api/policies', {}), 403);
@@ -86,13 +88,16 @@ test('nobody can give or take more than they have', async () => {
 test('someone who manages only assets cannot send vault passwords to another server', async () => {
   await admin.ok('POST', '/api/roles', { name: 'Asset clerk', permissions: ['assets.view', 'assets.manage'] });
   const { client: clerk } = await addPerson(server, admin, 'clerk', 'Asset clerk');
-  const asset = { name: 'moved-host', type: 'linux', address: '127.0.0.1', port: 9, protocol: 'ssh' };
+  const archetypes = await admin.ok('GET', '/api/archetypes');
+  const archetypeId = archetypes.find((t: any) => t.name === 'Linux').id;
+  const asset = { name: 'moved-host', archetypeId, address: '127.0.0.1', port: 9 };
   const { id } = await clerk.ok('POST', '/api/assets', asset);
   await clerk.ok('PUT', `/api/assets/${id}`, { ...asset, port: 10 });
   const policyId = (await admin.ok('GET', '/api/policies'))[0].id;
   await admin.ok('POST', '/api/credentials', { assetId: id, username: 'root', kind: 'password', secret: 'x', policyId });
   await clerk.ok('PUT', `/api/assets/${id}`, { ...asset, port: 10, notes: 'rack 4' });
   assert.equal((await clerk.call('PUT', `/api/assets/${id}`, { ...asset, port: 11 })).status, 403);
+  assert.equal((await clerk.call('PUT', `/api/assets/${id}`, { ...asset, port: 10, archetypeId: archetypes.find((t: any) => t.name === 'PostgreSQL').id })).status, 403);
 });
 
 test('background refreshes do not keep an unattended console signed in', async () => {
@@ -124,7 +129,7 @@ test('approval rules hold', async () => {
   const { client: second } = await addPerson(server, admin, 'second', 'Approver');
   const policies = await admin.ok('GET', '/api/policies');
   const critical = policies.find((p: any) => p.name === 'Critical').id;
-  const { id: assetId } = await admin.ok('POST', '/api/assets', { name: 'closed-host', type: 'linux', address: '127.0.0.1', port: 9, protocol: 'ssh' });
+  const { id: assetId } = await admin.asset('Linux', { name: 'closed-host', address: '127.0.0.1', port: 9 });
   const { id: credentialId } = await admin.ok('POST', '/api/credentials', { assetId, username: 'root', kind: 'password', secret: 'x', policyId: critical });
   const ask = { credentialId, mode: 'session', reason: 'Patching', minutes: 30 };
 
@@ -156,4 +161,71 @@ test('the audit log cannot be changed quietly', async () => {
 
 test('a wrong master key stops the start', async () => {
   await assert.rejects(buildApp({ ...server.config, masterKey: randomBytes(32) }), /does not match this database/);
+});
+
+test('an install of the first version updates and keeps its assets', async () => {
+  const name = `keyridian_test_${randomBytes(5).toString('hex')}`;
+  await adminQuery(`CREATE DATABASE ${name}`);
+  const { address, port } = pgTarget();
+  const databaseUrl = `postgres://postgres:postgres@${address}:${port}/${name}`;
+  const old = new pg.Client(databaseUrl);
+  await old.connect();
+  await old.query(readFileSync(new URL('../migrations/001_init.sql', import.meta.url), 'utf8'));
+  await old.query("CREATE TABLE schema_migrations (name text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations VALUES ('001_init.sql')");
+  const before = [['web', 'linux', 'ssh'], ['dc', 'windows', 'rdp'], ['core', 'windows', 'ssh'], ['db', 'database', 'postgres'], ['fw', 'network', 'ssh'], ['odd', 'database', 'ssh']];
+  for (const row of before) await old.query("INSERT INTO assets (name, type, protocol, address, port) VALUES ($1, $2, $3, 'host', 1)", row);
+  await old.end();
+  const updated = await startServer({ databaseUrl });
+  try {
+    const a = await updated.client().setup();
+    const assets = await a.ok('GET', '/api/assets');
+    const find = (n: string) => assets.find((x: any) => x.name === n);
+    for (const [n, type, protocol] of before) assert.deepEqual([find(n).type, find(n).protocol], [type, protocol]);
+    assert.deepEqual(before.map(([n]) => find(n).archetype), ['Linux', 'Windows', 'Windows over SSH', 'PostgreSQL', 'Network device', 'Database (ssh)']);
+  } finally {
+    await updated.app.close();
+  }
+});
+
+test('enclaves and archetypes have unique names and stay while something uses them', async () => {
+  const { id: enclaveId } = await admin.ok('POST', '/api/enclaves', { name: 'Production', description: 'Live systems' });
+  assert.equal((await admin.call('POST', '/api/enclaves', { name: 'Production' })).status, 409);
+  const palo = { name: 'Palo lab', type: 'network', protocol: 'ssh', port: 22 };
+  const { id: archetypeId } = await admin.ok('POST', '/api/archetypes', palo);
+  const { id: assetId } = await admin.ok('POST', '/api/assets', { name: 'fw-lab', enclaveId, archetypeId, address: '127.0.0.1', port: 9 });
+  const asset = (await admin.ok('GET', '/api/assets')).find((x: any) => x.id === assetId);
+  assert.deepEqual([asset.enclave, asset.archetype, asset.type, asset.protocol], ['Production', 'Palo lab', 'network', 'ssh']);
+  assert.equal((await admin.call('PUT', `/api/archetypes/${archetypeId}`, { ...palo, type: 'linux' })).status, 409);
+  await admin.ok('PUT', `/api/archetypes/${archetypeId}`, { ...palo, port: 2022 });
+  assert.equal((await admin.call('DELETE', `/api/enclaves/${enclaveId}`)).status, 409);
+  await admin.ok('DELETE', `/api/assets/${assetId}`);
+
+  const rule = { name: 'No restarts', kind: 'command', patterns: ['reload'], action: 'suspend', enclaveIds: [enclaveId] };
+  const { id: ruleId } = await admin.ok('POST', '/api/command-rules', rule);
+  assert.match((await admin.call('DELETE', `/api/enclaves/${enclaveId}`)).body.message, /No restarts/);
+  assert.equal((await admin.call('POST', '/api/command-rules', { ...rule, name: 'Everything', patterns: ['* *'] })).status, 400);
+  assert.deepEqual(await admin.ok('POST', '/api/command-rules/try', { kind: 'command', patterns: ['reboot'], line: 'sudo reboot', type: 'linux' }), { matches: true });
+  await admin.ok('DELETE', `/api/command-rules/${ruleId}`);
+  await admin.ok('DELETE', `/api/enclaves/${enclaveId}`);
+  await admin.ok('DELETE', `/api/archetypes/${archetypeId}`);
+});
+
+test('the user matrix follows the policies', async () => {
+  const { client: person, id } = await addPerson(server, admin, 'matrix', 'User');
+  const { id: enclaveId } = await admin.ok('POST', '/api/enclaves', { name: 'Matrix zone' });
+  const { id: assetId } = await admin.asset('Linux', { name: 'matrix-host', enclaveId, address: '127.0.0.1', port: 9 });
+  const policyId = (await admin.ok('GET', '/api/policies')).find((p: any) => p.name === 'Standard').id;
+  const { id: credentialId } = await admin.ok('POST', '/api/credentials', { assetId, username: 'ops', kind: 'password', secret: 'x', policyId });
+  const cell = async () => (await admin.ok('GET', '/api/matrix?by=enclave')).cells.find((c: any) => c.person === id && c.group === enclaveId);
+  assert.deepEqual(await cell(), { person: id, group: enclaveId, accounts: 1, assets: 1, open_now: 0 });
+  const { id: request } = await person.ok('POST', '/api/requests', { credentialId, mode: 'session', reason: 'Look', minutes: 30 });
+  await admin.ok('POST', `/api/requests/${request}/decision`, { decision: 'approve' });
+  assert.equal((await cell()).open_now, 1);
+  const row = (await admin.ok('GET', `/api/matrix/${id}`)).find((r: any) => r.asset === 'matrix-host');
+  assert.deepEqual([row.enclave, row.archetype, row.account, row.policy, row.open_now], ['Matrix zone', 'Linux', 'ops', 'Standard', true]);
+  assert.match((await admin.call('GET', '/api/matrix/export.csv')).body, /"Matrix zone","Linux","matrix-host","ops"/);
+
+  const auditorRole = (await admin.ok('GET', '/api/roles')).roles.find((r: any) => r.name === 'Auditor').id;
+  await admin.ok('PUT', `/api/users/${id}`, { name: 'Matrix', roleId: auditorRole, active: true });
+  assert.equal(await cell(), undefined);
 });

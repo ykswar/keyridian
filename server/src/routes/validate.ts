@@ -10,6 +10,7 @@ export function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T
 
 export const text = (max: number) => z.string().trim().max(max).refine((s) => !/[\u0000-\u0008\u000b-\u001f]/.test(s), 'contains characters that are not allowed');
 export const required = (max: number) => text(max).min(1, 'is required');
+export const line = (max: number) => text(max).refine((s) => !/[\n\t]/.test(s), 'has to be a single line');
 export const uuid = z.uuid();
 export const idParam = z.object({ id: uuid });
 

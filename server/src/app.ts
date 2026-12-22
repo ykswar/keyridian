@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import { Access } from './access.ts';
 import { Audit } from './audit.ts';
 import { guard, Logins } from './auth.ts';
+import { CommandRules } from './commands.ts';
 import type { Config } from './config.ts';
 import type { Context } from './context.ts';
 import { Vault } from './crypto.ts';
@@ -57,10 +58,12 @@ export async function buildApp(config: Config): Promise<{ app: FastifyInstance; 
   const health = new Health(db, vault, audit, store);
   await health.checkMasterKey();
   const rotator = new Rotator(db, vault, audit, app.log);
-  const gateway = new Gateway({ db, vault, audit, store, settings, log: app.log });
+  const rules = new CommandRules(db);
+  await rules.load();
+  const gateway = new Gateway({ rules, db, vault, audit, store, settings, log: app.log });
   const access = new Access(db, audit, gateway, settings);
   const logins = new Logins(db, settings, config);
-  const ctx: Context = { config, db, vault, audit, settings, logins, store, rotator, gateway, health, access };
+  const ctx: Context = { config, db, vault, audit, settings, logins, store, rules, rotator, gateway, health, access };
   await closeOrphans(db, audit, store);
 
   app.setErrorHandler((error: Error & { statusCode?: number }, req, reply) => {

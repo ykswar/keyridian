@@ -53,7 +53,7 @@ function LiveSessions() {
                 <div className="strong">{current.person} on {current.asset}</div>
                 <div className="small muted">SSH as {current.account}, started {clock(current.started_at)}</div>
               </div>
-              <span className="key small"><span className="dot" />{current.live.locked ? 'Recording, input locked' : 'Recording'}</span>
+              <span className="key small"><span className="dot" />{current.live.lockedBy ? 'Suspended by a rule' : current.live.locked ? 'Recording, input locked' : 'Recording'}</span>
             </div>
             {watchable && <WatchTerminal key={current.id} sessionId={current.id} onEnd={reload} />}
             <div className="row" style={{ padding: '12px 16px' }}>

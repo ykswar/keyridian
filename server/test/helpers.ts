@@ -95,6 +95,12 @@ export class Client {
     return this;
   }
 
+  /** Onboards an asset on one of the built-in archetypes. */
+  async asset(archetype: string, body: object): Promise<{ id: string }> {
+    const archetypes = await this.ok('GET', '/api/archetypes');
+    return this.ok('POST', '/api/assets', { archetypeId: archetypes.find((t: any) => t.name === archetype).id, ...body });
+  }
+
   socket(path: string, origin = 'http://localhost'): Socket {
     return new Socket(new WebSocket(`ws://${this.base}${path}`, { headers: { cookie: this.cookie, origin, 'x-forwarded-for': this.ip } }));
   }

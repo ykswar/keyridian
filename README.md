@@ -10,18 +10,19 @@ Privileged access management: a vault for admin accounts, approval before use, r
 |---|---|
 | Dashboard | Live sessions with a live view, approvals, rotation status, latest audit entries |
 | Requests | Ask for time-limited access, approve or deny (up to three approvers, never your own request), revoke |
-| Records | Watch, lock and end live SSH sessions, replay encrypted recordings |
-| Assets | Onboard servers, check whether they answer, confirm SSH host keys |
+| Records | Watch, lock and end live SSH sessions, replay encrypted recordings, list of the commands typed |
+| Assets | Onboard servers, group them in enclaves (server groups) and archetypes (platforms), check whether they answer, confirm SSH host keys |
 | Credentials | Encrypted vault for passwords and SSH keys, rotation for Linux and PostgreSQL |
-| Policies | Approvals, longest access, tickets, rotation schedule, who may ask |
+| Policies | Approvals, longest access, tickets, rotation schedule, who may ask, and command rules that block a command, suspend or end the session |
 | Users & Roles | People, built-in and custom roles, two-step sign-in (TOTP) |
 | Healthcheck | Real checks of every connection between modules, with 24 hours of history |
-| Reporting | Searchable audit log, tamper check, CSV export, usage and rotation reports |
+| Reporting | Searchable audit log, tamper check, command log, user matrix (who may ask for what), CSV export, usage and rotation reports |
 | Configuration | Sign-in rules, session limits, recording retention |
 
 ## What does not work yet
 
 - RDP sessions and Windows password rotation. Windows assets can be listed, checked and their passwords stored.
+- Rules for what people do inside a Windows desktop.
 - Rotation of SSH keys, network devices and databases other than PostgreSQL.
 - Directory sign-in (LDAP, Active Directory, SSO).
 - Notifications by email or chat.
@@ -39,7 +40,15 @@ See [deploy/README.md](deploy/README.md). To try it on a laptop: `deploy/install
 - Rotation saves the new password before it changes the server, and replaces the old one only after a sign-in with the new one worked.
 - Audit entries are chained with a keyed hash. Changing or removing an old entry shows in Reporting. Removing the newest entries straight from the database does not, so ship the app's log output to another system as well: every entry is also written there.
 
-Recordings contain what the server printed, not what was typed. A secret that a command prints is in the recording.
+Recordings contain what the server printed. A secret that a command prints is in the recording.
+
+## Command log and command rules
+
+Keyridian writes down every line that is run in an SSH session, before the server gets it. It reads the line from the keys and from a copy of the screen, so history (arrow up, Ctrl-R) and tab completion count too. Input that the server does not show, such as a password prompt, is logged as `(hidden input)`. A password that someone types as part of a command (`mysql -psecret`) is visible: the command log is stored without encryption, so that it can be searched.
+
+A command rule sees through `sudo`, `env`, pipes, `$(...)`, `bash -c "..."` and full paths. It cannot see what a script, an alias, a shell variable, `!` history expansion, encoded text or a program such as Python runs. It stops mistakes and leaves evidence; it does not stop someone who sets out to get around it. For that, restrict the account on the server (for example in sudoers). Lines typed in a full-screen editor are checked as well, because `tmux` looks the same from outside, so writing the word `reboot` on a line of its own in `vim` sets off a rule for it.
+
+Removing old recordings (Configuration) keeps the command log.
 
 ## Development
 

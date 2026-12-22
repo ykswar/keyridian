@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api, useApi } from '../api.ts';
-import { duration, timeLeft, when } from '../format.ts';
-import { Replay, WatchTerminal } from '../terminal.tsx';
+import { duration, plural, timeLeft, when } from '../format.ts';
+import { CommandList, Replay, WatchTerminal } from '../terminal.tsx';
 import { Dialog, Empty, Figures, PageHead, Problem, useAction, useMe } from '../ui.tsx';
 
 const size = (bytes: number | null) => (!bytes ? '' : bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
@@ -39,7 +39,7 @@ export function Records() {
                 {live.map((r) => (
                   <tr key={r.id}>
                     <td className="name">{r.person}</td><td>{r.account} on {r.asset}</td><td>{when(r.started_at)}</td>
-                    <td><span className="key"><span className="dot" />{r.live.locked ? 'Input locked' : 'Recording'}</span><div className="muted tiny">{timeLeft(r.live.expiresAt)}</div></td>
+                    <td><span className="key"><span className="dot" />{r.live.lockedBy ? 'Suspended' : r.live.locked ? 'Input locked' : 'Recording'}</span>{r.live.lockedBy && <div className="bad tiny">Rule: {r.live.lockedBy}</div>}<div className="muted tiny">{timeLeft(r.live.expiresAt)}</div></td>
                     <td className="actions">
                       {me.can('records.view') && <button className="link" onClick={() => setOpen({ row: r, view: 'watch' })}>Watch</button>}
                       {me.can('records.control') && <button className="link" disabled={action.busy} onClick={() => post(`/records/${r.id}/lock`, { locked: !r.live.locked })}>{r.live.locked ? 'Unlock' : 'Lock'}</button>}
@@ -56,12 +56,13 @@ export function Records() {
           <h2>Recordings</h2>
           <div className="scroll">
             <table className="log" style={{ minWidth: 820 }}>
-              {past.length > 0 && <thead><tr><th>Who</th><th>Access</th><th>Started</th><th>Length</th><th>How it ended</th><th>Reason</th><th /></tr></thead>}
+              {past.length > 0 && <thead><tr><th>Who</th><th>Access</th><th>Started</th><th>Length</th><th>Commands</th><th>How it ended</th><th>Reason</th><th /></tr></thead>}
               <tbody>
                 {past.map((r) => (
                   <tr key={r.id}>
                     <td className="name">{r.person}</td><td>{r.account} on {r.asset}</td><td>{when(r.started_at)}</td>
                     <td>{duration(r.duration_ms)}<div className="muted tiny">{size(r.recording_bytes)}</div></td>
+                    <td>{r.commands}{r.violations > 0 && <div className="bad tiny">{plural(r.violations, 'stopped', 'stopped')}</div>}</td>
                     <td>{r.end_reason}{r.recording_state === 'partial' && <div className="warn tiny">Incomplete recording</div>}</td>
                     <td style={{ maxWidth: 220 }}>{r.reason}{r.ticket && <div className="muted tiny">{r.ticket}</div>}</td>
                     <td className="actions">{r.recording_state === 'purged' ? <span className="muted">Removed</span> : <button className="link" onClick={() => setOpen({ row: r, view: 'replay' })}>Replay</button>}</td>
@@ -75,7 +76,7 @@ export function Records() {
       </div>
       {open && (
         <Dialog wide title={`${open.row.person}: ${open.row.account} on ${open.row.asset}`} onClose={() => setOpen(null)}>
-          {open.view === 'watch' ? <WatchTerminal sessionId={open.row.id} onEnd={reload} /> : <Replay sessionId={open.row.id} />}
+          {open.view === 'watch' ? <><WatchTerminal sessionId={open.row.id} onEnd={reload} /><CommandList sessionId={open.row.id} live /></> : <Replay sessionId={open.row.id} />}
           {open.view === 'replay' && open.row.recording_sha256 && <p className="tiny muted">SHA-256 of the encrypted file: <span className="mono">{open.row.recording_sha256}</span></p>}
         </Dialog>
       )}

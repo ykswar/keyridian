@@ -15,13 +15,28 @@ const HOSTNAME = /^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_
 
 const assetBody = z.object({
   name: required(80),
-  type: z.enum(['linux', 'windows', 'database', 'network']),
+  enclaveId: uuid.nullable().default(null),
+  archetypeId: uuid,
   address: required(253).refine((v) => isIP(v) !== 0 || HOSTNAME.test(v), 'must be an IP address or a host name'),
   port: z.number().int().min(1).max(65535),
-  protocol: z.enum(['ssh', 'postgres', 'rdp']),
   tlsMode: z.enum(['off', 'require', 'verify']).default('verify'),
   notes: text(500).default(''),
 });
+
+const enclaveBody = z.object({ name: required(60), description: text(300).default('') });
+const archetypeBody = enclaveBody.extend({
+  type: z.enum(['linux', 'windows', 'database', 'network']),
+  protocol: z.enum(['ssh', 'postgres', 'rdp']),
+  port: z.number().int().min(1).max(65535),
+});
+
+async function placeOf(client: Queryable, b: { enclaveId: string | null; archetypeId: string }) {
+  const archetype = (await client.query('SELECT name, type, protocol FROM archetypes WHERE id = $1 FOR SHARE', [b.archetypeId])).rows[0];
+  if (!archetype) throw badRequest('This archetype no longer exists.');
+  const enclave = b.enclaveId && (await client.query('SELECT name FROM enclaves WHERE id = $1 FOR SHARE', [b.enclaveId])).rows[0];
+  if (b.enclaveId && !enclave) throw badRequest('This enclave no longer exists.');
+  return { type: archetype.type as string, protocol: archetype.protocol as string, names: { archetype: archetype.name, enclave: enclave ? enclave.name : null } };
+}
 
 /** Vault secrets are sent to whatever server an asset points at, so redirecting an asset that has accounts needs the right to manage those accounts too. */
 async function mayRedirect(client: Queryable, user: User, assetId: string): Promise<void> {
@@ -51,8 +66,8 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
 
   app.get('/api/assets', { config: { access: 'assets.view' } }, async () => {
     const rows = await db.rows(
-      `SELECT a.*, count(c.id) AS accounts, max(c.last_rotated_at) AS last_rotated_at, coalesce(bool_or(c.rotation_state IN ('failed','uncertain')), false) AS rotation_failed
-       FROM assets a LEFT JOIN credentials c ON c.asset_id = a.id GROUP BY a.id ORDER BY a.name`,
+      `SELECT a.*, e.name AS enclave, t.name AS archetype, count(c.id) AS accounts, max(c.last_rotated_at) AS last_rotated_at, coalesce(bool_or(c.rotation_state IN ('failed','uncertain')), false) AS rotation_failed
+       FROM assets a JOIN archetypes t ON t.id = a.archetype_id LEFT JOIN enclaves e ON e.id = a.enclave_id LEFT JOIN credentials c ON c.asset_id = a.id GROUP BY a.id, e.id, t.id ORDER BY a.name`,
     );
     return rows.map(({ host_key, seen_host_key, ...row }) => ({
       ...row,
@@ -70,10 +85,12 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
     const b = parse(assetBody, req.body);
     const id = await db
       .tx(async (client) => {
-        const row = await client.query('INSERT INTO assets (name, type, address, port, protocol, tls_mode, notes) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id', [
-          b.name, b.type, b.address, b.port, b.protocol, b.tlsMode, b.notes,
-        ]);
-        await audit.logIn(client, req.user, 'asset.onboarded', b.name, { address: b.address, port: b.port, type: b.type, protocol: b.protocol });
+        const place = await placeOf(client, b);
+        const row = await client.query(
+          'INSERT INTO assets (name, type, address, port, protocol, tls_mode, notes, enclave_id, archetype_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',
+          [b.name, place.type, b.address, b.port, place.protocol, b.tlsMode, b.notes, b.enclaveId, b.archetypeId],
+        );
+        await audit.logIn(client, req.user, 'asset.onboarded', b.name, { address: b.address, port: b.port, ...place.names });
         return row.rows[0].id as string;
       })
       .catch(nameTaken);
@@ -88,15 +105,16 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
       .tx(async (client) => {
         const old = (await client.query('SELECT * FROM assets WHERE id = $1 FOR UPDATE', [id])).rows[0];
         if (!old) throw notFound('Asset');
+        const place = await placeOf(client, b);
         // A new address is a new server until someone confirms its host key.
-        const changed = old.address !== b.address || old.port !== b.port || old.protocol !== b.protocol;
+        const changed = old.address !== b.address || old.port !== b.port || old.protocol !== place.protocol;
         if (changed || old.tls_mode !== b.tlsMode) await mayRedirect(client, req.user, id);
         await client.query(
-          `UPDATE assets SET name=$2, type=$3, address=$4, port=$5, protocol=$6, tls_mode=$7, notes=$8,
+          `UPDATE assets SET name=$2, type=$3, address=$4, port=$5, protocol=$6, tls_mode=$7, notes=$8, enclave_id=$10, archetype_id=$11,
              host_key = CASE WHEN $9 THEN NULL ELSE host_key END, seen_host_key = CASE WHEN $9 THEN NULL ELSE seen_host_key END WHERE id = $1`,
-          [id, b.name, b.type, b.address, b.port, b.protocol, b.tlsMode, b.notes, changed],
+          [id, b.name, place.type, b.address, b.port, place.protocol, b.tlsMode, b.notes, changed, b.enclaveId, b.archetypeId],
         );
-        await audit.logIn(client, req.user, 'asset.changed', b.name, { address: b.address, port: b.port, type: b.type, protocol: b.protocol, tlsMode: b.tlsMode, hostKeyReset: changed });
+        await audit.logIn(client, req.user, 'asset.changed', b.name, { address: b.address, port: b.port, ...place.names, tlsMode: b.tlsMode, hostKeyReset: changed });
         return changed;
       })
       .catch(nameTaken);
@@ -137,6 +155,79 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
       });
     return { ok: true };
   });
+
+  // Enclaves (groups of servers) and archetypes (platforms)
+
+  app.get('/api/enclaves', { config: { access: 'assets.view' } }, async () =>
+    db.rows('SELECT e.*, (SELECT count(*) FROM assets a WHERE a.enclave_id = e.id) AS assets FROM enclaves e ORDER BY e.name'),
+  );
+  app.get('/api/archetypes', { config: { access: 'assets.view' } }, async () =>
+    db.rows('SELECT t.*, (SELECT count(*) FROM assets a WHERE a.archetype_id = t.id) AS assets FROM archetypes t ORDER BY t.name'),
+  );
+
+  const saveEnclave = async (user: User, id: string | null, body: unknown) => {
+    const b = parse(enclaveBody, body);
+    return db
+      .tx(async (client) => {
+        const row = (
+          id
+            ? await client.query('UPDATE enclaves SET name=$1, description=$2 WHERE id=$3 RETURNING id', [b.name, b.description, id])
+            : await client.query('INSERT INTO enclaves (name, description) VALUES ($1,$2) RETURNING id', [b.name, b.description])
+        ).rows[0];
+        if (!row) throw notFound('Enclave');
+        await audit.logIn(client, user, id ? 'enclave.changed' : 'enclave.added', b.name);
+        return { id: row.id as string };
+      })
+      .catch((error) => {
+        throw isUniqueViolation(error) ? conflict('An enclave with this name already exists.') : error;
+      });
+  };
+
+  const saveArchetype = async (user: User, id: string | null, body: unknown) => {
+    const b = parse(archetypeBody, body);
+    const values = [b.name, b.description, b.type, b.protocol, b.port];
+    return db
+      .tx(async (client) => {
+        if (id) {
+          const old = (await client.query('SELECT type, protocol FROM archetypes WHERE id = $1 FOR UPDATE', [id])).rows[0];
+          if (!old) throw notFound('Archetype');
+          if ((old.type !== b.type || old.protocol !== b.protocol) && (await client.query('SELECT 1 FROM assets WHERE archetype_id = $1 LIMIT 1', [id])).rowCount) {
+            throw conflict('Assets use this archetype, so its system and protocol stay as they are. Add another archetype and move the assets there.');
+          }
+          await client.query('UPDATE archetypes SET name=$1, description=$2, type=$3, protocol=$4, port=$5 WHERE id=$6', [...values, id]);
+        }
+        const saved = id ?? ((await client.query('INSERT INTO archetypes (name, description, type, protocol, port) VALUES ($1,$2,$3,$4,$5) RETURNING id', values)).rows[0].id as string);
+        await audit.logIn(client, user, id ? 'archetype.changed' : 'archetype.added', b.name, { type: b.type, protocol: b.protocol, port: b.port });
+        return { id: saved };
+      })
+      .catch((error) => {
+        throw isUniqueViolation(error) ? conflict('An archetype with this name already exists.') : error;
+      });
+  };
+
+  /** A command rule that names a removed group would end up applying to everything, so the group stays while a rule needs it. */
+  const removePlace = async (user: User, table: 'enclaves' | 'archetypes', id: string) => {
+    const what = table === 'enclaves' ? 'enclave' : 'archetype';
+    await db
+      .tx(async (client) => {
+        const row = (await client.query(`DELETE FROM ${table} WHERE id = $1 RETURNING name`, [id])).rows[0];
+        if (!row) throw notFound(table === 'enclaves' ? 'Enclave' : 'Archetype');
+        const rule = (await client.query(`SELECT name FROM command_rules WHERE $1 = ANY(${what}_ids) LIMIT 1`, [id])).rows[0];
+        if (rule) throw conflict(`The command rule "${rule.name}" names this ${what}. Change the rule first.`);
+        await audit.logIn(client, user, `${what}.removed`, row.name);
+      })
+      .catch((error) => {
+        throw isForeignKeyViolation(error) ? conflict(`Assets still belong to this ${what}. Move them first.`) : error;
+      });
+    return { ok: true };
+  };
+
+  app.post('/api/enclaves', { config: { access: 'assets.manage' } }, (req) => saveEnclave(req.user, null, req.body));
+  app.put('/api/enclaves/:id', { config: { access: 'assets.manage' } }, (req) => saveEnclave(req.user, parse(idParam, req.params).id, req.body));
+  app.delete('/api/enclaves/:id', { config: { access: 'assets.manage' } }, (req) => removePlace(req.user, 'enclaves', parse(idParam, req.params).id));
+  app.post('/api/archetypes', { config: { access: 'assets.manage' } }, (req) => saveArchetype(req.user, null, req.body));
+  app.put('/api/archetypes/:id', { config: { access: 'assets.manage' } }, (req) => saveArchetype(req.user, parse(idParam, req.params).id, req.body));
+  app.delete('/api/archetypes/:id', { config: { access: 'assets.manage' } }, (req) => removePlace(req.user, 'archetypes', parse(idParam, req.params).id));
 
   // Accounts in the vault. No route here returns a secret.
 

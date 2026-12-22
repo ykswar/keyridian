@@ -3,13 +3,14 @@ import { randomInt } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { User } from '../auth.ts';
+import { ruleMatches } from '../commands.ts';
 import type { Context } from '../context.ts';
 import { hashPassword } from '../crypto.ts';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { ALL_PERMISSIONS, PERMISSIONS } from '../permissions.ts';
 import { settingsSchema } from '../settings.ts';
 import type { Settings } from '../settings.ts';
-import { idParam, isForeignKeyViolation, isUniqueViolation, parse, required, text, uuid } from './validate.ts';
+import { idParam, isForeignKeyViolation, isUniqueViolation, line, parse, required, text, uuid } from './validate.ts';
 
 const policyBody = z.object({
   name: required(60),
@@ -24,12 +25,24 @@ const policyBody = z.object({
   requesterRoles: z.array(uuid).max(50),
 });
 
+const commandRuleBody = z.object({
+  name: line(60).min(1, 'is required').refine((s) => !s.includes('"'), 'cannot contain a double quote'),
+  kind: z.enum(['command', 'contains']),
+  patterns: z.array(line(200).min(2, 'needs at least 2 characters')).min(1, 'needs at least one line').max(50)
+    .refine((all) => all.every((p) => /[^*\s]/.test(p)), 'cannot be only * signs'),
+  action: z.enum(['block', 'suspend', 'terminate']),
+  note: line(200).default(''),
+  enabled: z.boolean().default(true),
+  enclaveIds: z.array(uuid).max(200).default([]),
+  archetypeIds: z.array(uuid).max(200).default([]),
+});
+
 const roleBody = z.object({ name: required(40), description: text(200).default(''), permissions: z.array(z.enum(ALL_PERMISSIONS)) });
 
 const temporaryPassword = () => Array.from({ length: 4 }, () => Array.from({ length: 5 }, () => 'abcdefghjkmnpqrstuvwxyz23456789'[randomInt(31)]).join('')).join('-');
 
 export async function controlRoutes(app: FastifyInstance, ctx: Context): Promise<void> {
-  const { db, audit, settings, access } = ctx;
+  const { db, audit, settings, access, rules } = ctx;
 
   // Policies
 
@@ -91,6 +104,63 @@ export async function controlRoutes(app: FastifyInstance, ctx: Context): Promise
         throw isForeignKeyViolation(error) ? conflict('Accounts still use this policy. Move them to another one first.') : error;
       });
     return { ok: true };
+  });
+
+  // Command rules: what people may not run in a session
+
+  app.get('/api/command-rules', { config: { access: 'assets.view' } }, async () =>
+    db.rows(
+      `SELECT r.*, (SELECT coalesce(array_agg(e.name ORDER BY e.name), '{}') FROM enclaves e WHERE e.id = ANY(r.enclave_ids)) AS enclaves,
+              (SELECT coalesce(array_agg(t.name ORDER BY t.name), '{}') FROM archetypes t WHERE t.id = ANY(r.archetype_ids)) AS archetypes,
+              (SELECT count(*) FROM session_commands c WHERE c.rule = r.name AND c.at > now() - interval '30 days') AS hits
+       FROM command_rules r ORDER BY r.name`,
+    ),
+  );
+
+  const saveRule = async (user: User, id: string | null, body: unknown) => {
+    const b = parse(commandRuleBody, body);
+    const values = [b.name, b.kind, b.patterns, b.action, b.note, b.enabled, [...new Set(b.enclaveIds)], [...new Set(b.archetypeIds)]];
+    const saved = await db
+      .tx(async (client) => {
+        const known = await client.query(
+          'SELECT (SELECT count(*) FROM (SELECT 1 FROM enclaves WHERE id = ANY($1) FOR SHARE) e) + (SELECT count(*) FROM (SELECT 1 FROM archetypes WHERE id = ANY($2) FOR SHARE) t) AS n',
+          [values[6], values[7]],
+        );
+        if (known.rows[0].n !== (values[6] as string[]).length + (values[7] as string[]).length) throw badRequest('One of the enclaves or archetypes no longer exists.');
+        const row = (
+          id
+            ? await client.query('UPDATE command_rules SET name=$1, kind=$2, patterns=$3, action=$4, note=$5, enabled=$6, enclave_ids=$7, archetype_ids=$8 WHERE id=$9 RETURNING id', [...values, id])
+            : await client.query('INSERT INTO command_rules (name, kind, patterns, action, note, enabled, enclave_ids, archetype_ids) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id', values)
+        ).rows[0];
+        if (!row) throw notFound('Command rule');
+        await audit.logIn(client, user, id ? 'rule.changed' : 'rule.added', b.name, { ...b });
+        return { id: row.id as string };
+      })
+      .catch((error) => {
+        throw isUniqueViolation(error) ? conflict('A command rule with this name already exists.') : error;
+      });
+    await rules.load();
+    return saved;
+  };
+
+  app.post('/api/command-rules', { config: { access: 'policies.manage' } }, (req) => saveRule(req.user, null, req.body));
+  app.put('/api/command-rules/:id', { config: { access: 'policies.manage' } }, (req) => saveRule(req.user, parse(idParam, req.params).id, req.body));
+
+  app.delete('/api/command-rules/:id', { config: { access: 'policies.manage' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    await db.tx(async (client) => {
+      const row = (await client.query('DELETE FROM command_rules WHERE id = $1 RETURNING name', [id])).rows[0];
+      if (!row) throw notFound('Command rule');
+      await audit.logIn(client, req.user, 'rule.removed', row.name);
+    });
+    await rules.load();
+    return { ok: true };
+  });
+
+  /** Lets someone try a rule on an example line before saving it. */
+  app.post('/api/command-rules/try', { config: { access: 'policies.manage' } }, async (req) => {
+    const b = parse(commandRuleBody.pick({ kind: true, patterns: true }).extend({ line: z.string().max(1000), type: z.enum(['linux', 'windows', 'database', 'network']) }), req.body);
+    return { matches: ruleMatches(b, b.line, b.type) };
   });
 
   // Users and roles. Nobody can hand out, or take over, more than they have themselves.

@@ -34,6 +34,8 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocal
 export const TYPE: Record<string, string> = { linux: 'Linux', windows: 'Windows', database: 'Database', network: 'Network' };
 export const PROTOCOL: Record<string, string> = { ssh: 'SSH', rdp: 'RDP', postgres: 'PostgreSQL' };
 
+export const OUTCOME: Record<string, string> = { run: 'Ran', block: 'Blocked', suspend: 'Suspended the session', terminate: 'Ended the session' };
+
 const ACTIONS: Record<string, string> = {
   'system.setup': 'Set up Keyridian',
   'login.ok': 'Signed in',
@@ -67,6 +69,20 @@ const ACTIONS: Record<string, string> = {
   'asset.removed': 'Removed an asset',
   'asset.host_key_confirmed': 'Confirmed a host key',
   'asset.host_key_changed': 'Host key changed',
+  'enclave.added': 'Added an enclave',
+  'enclave.changed': 'Changed an enclave',
+  'enclave.removed': 'Removed an enclave',
+  'archetype.added': 'Added an archetype',
+  'archetype.changed': 'Changed an archetype',
+  'archetype.removed': 'Removed an archetype',
+  'rule.added': 'Added a command rule',
+  'rule.changed': 'Changed a command rule',
+  'rule.removed': 'Removed a command rule',
+  'command.block': 'Tried a blocked command',
+  'command.suspend': 'Session suspended by a command rule',
+  'command.terminate': 'Session ended by a command rule',
+  'commands.exported': 'Exported the command log',
+  'matrix.exported': 'Exported the user matrix',
   'policy.added': 'Added a policy',
   'policy.changed': 'Changed a policy',
   'policy.removed': 'Removed a policy',
@@ -83,4 +99,4 @@ const ACTIONS: Record<string, string> = {
   'audit.exported': 'Exported the audit log',
 };
 export const actionLabel = (action: string) => ACTIONS[action] ?? action;
-export const isBadAction = (action: string) => /failed|denied|host_key_changed/.test(action);
+export const isBadAction = (action: string) => /failed|denied|host_key_changed|^command\./.test(action);

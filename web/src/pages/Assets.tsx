@@ -1,18 +1,18 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, useApi } from '../api.ts';
-import { PROTOCOL, TYPE, when } from '../format.ts';
+import { plural, PROTOCOL, TYPE, when } from '../format.ts';
 import { Chips, Confirm, Dialog, Empty, Field, Figures, FormDialog, PageHead, Problem, useAction, useMe } from '../ui.tsx';
 
 const PORTS: Record<string, number> = { ssh: 22, postgres: 5432, rdp: 3389 };
-const DEFAULT_PROTOCOL: Record<string, string> = { linux: 'ssh', network: 'ssh', database: 'postgres', windows: 'rdp' };
 
-function AssetForm({ asset, onClose, onDone }: { asset?: any; onClose: () => void; onDone: (id?: string) => void }) {
+function AssetForm({ asset, enclaves, archetypes, onClose, onDone }: { asset?: any; enclaves: any[]; archetypes: any[]; onClose: () => void; onDone: (id?: string) => void }) {
   const [form, setForm] = useState({
-    name: asset?.name ?? '', type: asset?.type ?? 'linux', address: asset?.address ?? '', port: asset?.port ?? 22,
-    protocol: asset?.protocol ?? 'ssh', tlsMode: asset?.tls_mode ?? 'verify', notes: asset?.notes ?? '',
+    name: asset?.name ?? '', enclaveId: (asset?.enclave_id ?? null) as string | null, archetypeId: (asset?.archetype_id ?? '') as string, address: asset?.address ?? '', port: asset?.port ?? 22,
+    tlsMode: asset?.tls_mode ?? 'verify', notes: asset?.notes ?? '',
   });
   const set = (change: Partial<typeof form>) => setForm({ ...form, ...change });
+  const archetype = archetypes.find((t) => t.id === form.archetypeId);
   return (
     <FormDialog
       title={asset ? `Change ${asset.name}` : 'Onboard asset'}
@@ -23,19 +23,27 @@ function AssetForm({ asset, onClose, onDone }: { asset?: any; onClose: () => voi
         onDone(made.id);
       }}
     >
-      <Chips label="Type" value={form.type} options={Object.entries(TYPE)} onChange={(type) => set({ type, protocol: DEFAULT_PROTOCOL[type], port: PORTS[DEFAULT_PROTOCOL[type]] })} />
+      <div className="grid2">
+        <Field label="Archetype" hint={archetype ? `${TYPE[archetype.type]}, opens with ${PROTOCOL[archetype.protocol]}` : 'What kind of system it is'}>
+          <select className="input" required value={form.archetypeId} onChange={(e) => set({ archetypeId: e.target.value, port: archetypes.find((t) => t.id === e.target.value)?.port ?? form.port })}>
+            <option value="" disabled>Choose one</option>
+            {archetypes.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+        </Field>
+        <Field label="Enclave" hint="The group of servers it belongs to">
+          <select className="input" value={form.enclaveId ?? ''} onChange={(e) => set({ enclaveId: e.target.value || null })}>
+            <option value="">No enclave</option>
+            {enclaves.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+          </select>
+        </Field>
+      </div>
       <Field label="Name"><input className="input" required placeholder="app-web-04" value={form.name} onChange={(e) => set({ name: e.target.value })} /></Field>
       <div className="grid2">
         <Field label="Address"><input className="input" required placeholder="10.10.3.44" value={form.address} onChange={(e) => set({ address: e.target.value })} /></Field>
         <Field label="Port"><input className="input" required type="number" min={1} max={65535} value={form.port} onChange={(e) => set({ port: Number(e.target.value) })} /></Field>
       </div>
-      <Field label="Opens with">
-        <select className="input" value={form.protocol} onChange={(e) => set({ protocol: e.target.value, port: PORTS[e.target.value] })}>
-          {Object.entries(PROTOCOL).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </select>
-      </Field>
-      {form.protocol === 'rdp' && <div className="notice warn">This version watches whether RDP servers answer and stores their passwords. It cannot open RDP sessions or rotate Windows passwords yet.</div>}
-      {form.protocol === 'postgres' && (
+      {archetype?.protocol === 'rdp' && <div className="notice warn">This version watches whether RDP servers answer and stores their passwords. It cannot open RDP sessions or rotate Windows passwords yet.</div>}
+      {archetype?.protocol === 'postgres' && (
         <Field label="Encryption to the database">
           <select className="input" value={form.tlsMode} onChange={(e) => set({ tlsMode: e.target.value })}>
             <option value="verify">TLS, and check the certificate</option>
@@ -64,24 +72,104 @@ function HostKey({ asset, onClose, onDone }: { asset: any; onClose: () => void; 
   );
 }
 
+function EnclaveForm({ item, onClose, onDone }: { item?: any; onClose: () => void; onDone: () => void }) {
+  const [form, setForm] = useState({ name: item?.name ?? '', description: item?.description ?? '' });
+  return (
+    <FormDialog title={item ? `Change ${item.name}` : 'Add enclave'} submit="Save enclave" onClose={onClose} onDone={onDone} onSubmit={() => api(item ? 'PUT' : 'POST', item ? `/enclaves/${item.id}` : '/enclaves', form)}>
+      <Field label="Name"><input className="input" required maxLength={60} placeholder="Production Jakarta" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
+      <Field label="Description"><input className="input" maxLength={300} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Field>
+    </FormDialog>
+  );
+}
+
+function ArchetypeForm({ item, onClose, onDone }: { item?: any; onClose: () => void; onDone: () => void }) {
+  const [form, setForm] = useState({ name: item?.name ?? '', description: item?.description ?? '', type: item?.type ?? 'network', protocol: item?.protocol ?? 'ssh', port: item?.port ?? 22 });
+  const set = (change: Partial<typeof form>) => setForm({ ...form, ...change });
+  const fixed = item?.assets > 0;
+  return (
+    <FormDialog title={item ? `Change ${item.name}` : 'Add archetype'} submit="Save archetype" onClose={onClose} onDone={onDone} onSubmit={() => api(item ? 'PUT' : 'POST', item ? `/archetypes/${item.id}` : '/archetypes', form)}>
+      <Field label="Name"><input className="input" required maxLength={60} placeholder="FortiGate" value={form.name} onChange={(e) => set({ name: e.target.value })} /></Field>
+      <Field label="Description"><input className="input" maxLength={300} value={form.description} onChange={(e) => set({ description: e.target.value })} /></Field>
+      <div className="grid2">
+        <Field label="System" hint="Decides how passwords rotate and how commands are read">
+          <select className="input" disabled={fixed} value={form.type} onChange={(e) => set({ type: e.target.value })}>{Object.entries(TYPE).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+        </Field>
+        <Field label="Opens with">
+          <select className="input" disabled={fixed} value={form.protocol} onChange={(e) => set({ protocol: e.target.value, port: PORTS[e.target.value] })}>{Object.entries(PROTOCOL).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+        </Field>
+      </div>
+      <Field label="Usual port"><input className="input" required type="number" min={1} max={65535} value={form.port} onChange={(e) => set({ port: Number(e.target.value) })} /></Field>
+      {fixed && <p className="small muted">{plural(item.assets, 'asset')} use this archetype, so its system and protocol stay as they are.</p>}
+    </FormDialog>
+  );
+}
+
+const GROUPS = {
+  enclaves: { title: 'Enclaves', one: 'enclave', add: 'Add enclave', about: 'An enclave is a group of servers, such as Production or Branch Bandung. Command rules and the user matrix can work per enclave.' },
+  archetypes: { title: 'Archetypes', one: 'archetype', add: 'Add archetype', about: 'An archetype is the platform of a server, such as Linux, Windows or Palo Alto. It decides how Keyridian connects.' },
+};
+
+function Groups({ kind, list, manage, onChange, onOpen }: { kind: keyof typeof GROUPS; list: { data?: any[]; error: string }; manage: boolean; onChange: () => void; onOpen: (id: string) => void }) {
+  const [dialog, setDialog] = useState<{ kind: 'edit' | 'remove'; item?: any } | null>(null);
+  const text = GROUPS[kind];
+  const close = () => setDialog(null);
+  const done = () => { close(); onChange(); };
+  const Form = kind === 'enclaves' ? EnclaveForm : ArchetypeForm;
+  return (
+    <section className="card col">
+      <div className="row between"><h2>{text.title}</h2>{manage && <button className="btn primary" onClick={() => setDialog({ kind: 'edit' })}>{text.add}</button>}</div>
+      <p className="soft small">{text.about}</p>
+      <Problem>{list.error}</Problem>
+      <div className="scroll">
+        <table className="log" style={{ minWidth: 560 }}>
+          {!!list.data?.length && <thead><tr><th>Name</th><th>Description</th>{kind === 'archetypes' && <><th>System</th><th>Opens with</th></>}<th>Assets</th><th /></tr></thead>}
+          <tbody>
+            {list.data?.map((g) => (
+              <tr key={g.id}>
+                <td className="name">{g.name}</td><td>{g.description}</td>
+                {kind === 'archetypes' && <><td>{TYPE[g.type]}</td><td>{PROTOCOL[g.protocol]}, port {g.port}</td></>}
+                <td>{g.assets ? <button className="link" style={{ padding: 0 }} onClick={() => onOpen(g.id)}>{g.assets}</button> : 0}</td>
+                <td className="actions">{manage && <><button className="link" onClick={() => setDialog({ kind: 'edit', item: g })}>Change</button><button className="link danger" onClick={() => setDialog({ kind: 'remove', item: g })}>Remove</button></>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {list.data && !list.data.length && <Empty>No {kind} yet.</Empty>}
+      </div>
+      {dialog?.kind === 'edit' && <Form item={dialog.item} onClose={close} onDone={done} />}
+      {dialog?.kind === 'remove' && <Confirm title={`Remove ${dialog.item.name}`} text={`Assets and command rules that use this ${text.one} have to change first.`} action={`Remove ${text.one}`} onClose={close} onDone={done} onConfirm={() => api('DELETE', `/${kind}/${dialog.item.id}`)} />}
+    </section>
+  );
+}
+
 export function Assets() {
   const me = useMe();
   const manage = me.can('assets.manage');
+  const enclaves = useApi<any[]>('/enclaves');
+  const archetypes = useApi<any[]>('/archetypes');
+  const [tab, setTab] = useState<'assets' | 'enclaves' | 'archetypes'>('assets');
   const { data, error, reload } = useApi<any[]>('/assets', 15_000);
   const [params] = useSearchParams();
   const [q, setQ] = useState(params.get('q') ?? '');
-  const [type, setType] = useState('all');
+  const [enclave, setEnclave] = useState('');
+  const [archetype, setArchetype] = useState('');
   const [dialog, setDialog] = useState<{ kind: 'add' | 'edit' | 'key' | 'remove'; asset?: any } | null>(null);
   const action = useAction();
   const all = data ?? [];
-  const shown = all.filter((a) => (type === 'all' || a.type === type) && `${a.name} ${a.address}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const shown = all.filter((a) => (!enclave || (a.enclave_id ?? 'none') === enclave) && (!archetype || a.archetype_id === archetype) && `${a.name} ${a.address}`.toLowerCase().includes(q.trim().toLowerCase()));
   const close = () => setDialog(null);
-  const done = () => { close(); void reload(); };
+  const refresh = () => { void reload(); void enclaves.reload(); void archetypes.reload(); };
+  const done = () => { close(); refresh(); };
 
   return (
     <>
-      <PageHead title="Assets">{manage && <button className="btn primary" onClick={() => setDialog({ kind: 'add' })}>Onboard asset</button>}</PageHead>
-      <div className="stack">
+      <PageHead title="Assets">
+        <Chips label="View" value={tab} options={[['assets', 'Assets'], ['enclaves', 'Enclaves'], ['archetypes', 'Archetypes']]} onChange={setTab} />
+        {tab === 'assets' && manage && <button className="btn primary" onClick={() => setDialog({ kind: 'add' })}>Onboard asset</button>}
+      </PageHead>
+      {tab === 'enclaves' && <Groups key="enclaves" kind="enclaves" list={enclaves} manage={manage} onChange={refresh} onOpen={(id) => { setEnclave(id); setArchetype(''); setTab('assets'); }} />}
+      {tab === 'archetypes' && <Groups key="archetypes" kind="archetypes" list={archetypes} manage={manage} onChange={refresh} onOpen={(id) => { setArchetype(id); setEnclave(''); setTab('assets'); }} />}
+      {tab === 'assets' && <div className="stack">
         <Figures items={[
           { value: all.length, label: 'assets onboarded' },
           { value: all.reduce((n, a) => n + a.accounts, 0), label: 'accounts on them' },
@@ -92,16 +180,21 @@ export function Assets() {
         <section className="card col">
           <div className="row">
             <div className="search"><input className="input" type="search" aria-label="Filter by name or address" placeholder="Filter by name or address" value={q} onChange={(e) => setQ(e.target.value)} /></div>
-            <Chips label="Asset type" value={type} onChange={setType} options={[['all', `All ${all.length}`], ...Object.entries(TYPE).map(([id, label]): [string, string] => [id, `${label} ${all.filter((a) => a.type === id).length}`])]} />
+            <select className="input" style={{ width: 'auto', maxWidth: '100%' }} aria-label="Enclave" value={enclave} onChange={(e) => setEnclave(e.target.value)}>
+              <option value="">All enclaves</option>{enclaves.data?.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}<option value="none">No enclave</option>
+            </select>
+            <select className="input" style={{ width: 'auto', maxWidth: '100%' }} aria-label="Archetype" value={archetype} onChange={(e) => setArchetype(e.target.value)}>
+              <option value="">All archetypes</option>{archetypes.data?.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+            </select>
           </div>
           <div className="scroll">
             <table className="log" style={{ minWidth: 900 }}>
-              <thead><tr><th>Asset</th><th>Type</th><th>Address</th><th>Opens with</th><th>Accounts</th><th>Last rotation</th><th>Connection</th><th /></tr></thead>
+              <thead><tr><th>Asset</th><th>Enclave</th><th>Archetype</th><th>Address</th><th>Accounts</th><th>Last rotation</th><th>Connection</th><th /></tr></thead>
               <tbody>
                 {shown.map((a) => (
                   <tr key={a.id}>
                     <td className="name">{a.name}{a.notes && <div className="muted tiny" style={{ fontWeight: 400 }}>{a.notes}</div>}</td>
-                    <td>{TYPE[a.type]}</td><td>{a.address}:{a.port}</td><td>{PROTOCOL[a.protocol]}</td>
+                    <td>{a.enclave ?? <span className="muted">None</span>}</td><td>{a.archetype}</td><td>{a.address}:{a.port}<div className="muted tiny">{PROTOCOL[a.protocol]}</div></td>
                     <td>{a.accounts ? <Link to={`/credentials?q=${encodeURIComponent(a.name)}`}>{a.accounts}</Link> : 0}</td>
                     <td className={a.rotation_failed ? 'bad' : ''}>{a.rotation_failed ? 'Failed' : when(a.last_rotated_at, 'Not yet')}</td>
                     <td>
@@ -126,8 +219,8 @@ export function Assets() {
             {data && !shown.length && <Empty>{all.length ? 'No asset matches this filter.' : 'No assets yet. Onboard the first server to start.'}</Empty>}
           </div>
         </section>
-      </div>
-      {(dialog?.kind === 'add' || dialog?.kind === 'edit') && <AssetForm asset={dialog.asset} onClose={close} onDone={() => void reload()} />}
+      </div>}
+      {(dialog?.kind === 'add' || dialog?.kind === 'edit') && <AssetForm asset={dialog.asset} enclaves={enclaves.data ?? []} archetypes={archetypes.data ?? []} onClose={close} onDone={refresh} />}
       {dialog?.kind === 'key' && <HostKey asset={dialog.asset} onClose={close} onDone={done} />}
       {dialog?.kind === 'remove' && <Confirm title={`Remove ${dialog.asset.name}`} text="Keyridian forgets this asset. Nothing changes on the server itself." action="Remove asset" onClose={close} onDone={done} onConfirm={() => api('DELETE', `/assets/${dialog.asset.id}`)} />}
     </>

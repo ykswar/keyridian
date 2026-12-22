@@ -2,8 +2,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, socketUrl } from './api.ts';
-import { duration } from './format.ts';
+import { api, socketUrl, useApi } from './api.ts';
+import { duration, OUTCOME, plural } from './format.ts';
 import { Problem } from './ui.tsx';
 
 function createTerminal(box: HTMLElement, options: { input: boolean }): Terminal {
@@ -21,7 +21,7 @@ function createTerminal(box: HTMLElement, options: { input: boolean }): Terminal
 }
 
 /** The person's own session. Leaving the page ends it. */
-export function OwnTerminal({ requestId, onState }: { requestId: string; onState: (s: { ended?: string; locked?: boolean; id?: string }) => void }) {
+export function OwnTerminal({ requestId, onState }: { requestId: string; onState: (s: { ended?: string; locked?: boolean; lockedBy?: string; id?: string }) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const report = useRef(onState);
   report.current = onState;
@@ -50,7 +50,7 @@ export function OwnTerminal({ requestId, onState }: { requestId: string; onState
           send({ t: 'r', c: term!.cols, r: term!.rows });
           term!.focus();
           report.current({ id: m.id });
-        } else if (m.t === 'lock') report.current({ locked: m.v });
+        } else if (m.t === 'lock') report.current({ locked: m.v, lockedBy: m.by });
         else if (m.t === 'end') {
           ended = true;
           report.current({ ended: m.reason });
@@ -115,6 +115,27 @@ export function WatchTerminal({ sessionId, onEnd }: { sessionId: string; onEnd?:
 }
 
 type Event = [number, 'o' | 'r', string];
+
+/** What was typed in a session. With `onPick`, a click jumps to that moment. */
+export function CommandList({ sessionId, live, at, onPick }: { sessionId: string; live?: boolean; at?: number; onPick?: (ms: number) => void }) {
+  const { data, error } = useApi<any[]>(`/records/${sessionId}/commands`, live ? 3000 : 0);
+  if (error) return <Problem>{error}</Problem>;
+  if (!data) return null;
+  const current = at === undefined ? -1 : data.findLastIndex((c) => c.offset_ms <= at);
+  return (
+    <section className="col" style={{ gap: 8 }} aria-label="Commands">
+      <h3>{plural(data.length, 'command')}</h3>
+      {data.length > 0 && (
+        <ol className="commands">
+          {data.map((c, i) => {
+            const body = <><span className="muted mono">{duration(c.offset_ms)}</span><span className="mono">{c.command}</span>{c.outcome !== 'run' && <span className="bad small">{OUTCOME[c.outcome]}: {c.rule}</span>}</>;
+            return <li key={c.id} aria-current={i === current || undefined}>{onPick ? <button type="button" onClick={() => onPick(c.offset_ms)}>{body}</button> : <div>{body}</div>}</li>;
+          })}
+        </ol>
+      )}
+    </section>
+  );
+}
 
 export function Replay({ sessionId }: { sessionId: string }) {
   const box = useRef<HTMLDivElement>(null);
@@ -198,6 +219,7 @@ export function Replay({ sessionId }: { sessionId: string }) {
           {[1, 2, 4, 8].map((s) => <option key={s} value={s}>{s}x</option>)}
         </select>
       </div>
+      <CommandList sessionId={sessionId} at={at} onPick={(ms) => setAt(Math.max(0, ms - 1500))} />
     </div>
   );
 }

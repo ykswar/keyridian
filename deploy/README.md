@@ -36,7 +36,8 @@ Back up three things. The first two are useless without the third, so keep it so
 ## Update
 
 ```sh
+docker compose exec -T db pg_dump -U keyridian -Fc keyridian > ~/keyridian-$(date +%F).dump   # a copy, in case
 git pull && docker compose up -d --build --wait
 ```
 
-This ends open sessions. Their recordings are kept.
+This ends open sessions. Assets, accounts, people, recordings and settings are kept.

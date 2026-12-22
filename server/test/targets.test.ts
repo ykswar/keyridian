@@ -33,7 +33,7 @@ before(async () => {
   admin = await server.client().setup();
   ({ client: user, id: userId } = await addPerson(server, admin, 'dimas', 'User'));
   policyId = (await admin.ok('GET', '/api/policies')).find((p: any) => p.name === 'Standard').id;
-  ({ id: assetId } = await admin.ok('POST', '/api/assets', { name: 'test-ssh', type: 'linux', address: '127.0.0.1', port: 2222, protocol: 'ssh' }));
+  ({ id: assetId } = await admin.asset('Linux', { name: 'test-ssh', address: '127.0.0.1', port: 2222 }));
   for (const [username, secret, isManager] of [['krself', 'Self-start-1', false], ['krapp', 'App-start-1', false]] as const) {
     accounts[username] = (await admin.ok('POST', '/api/credentials', { assetId, username, kind: 'password', secret, policyId, isManager })).id;
   }
@@ -88,7 +88,7 @@ test('a PostgreSQL password rotates and the server never sees it in clear text',
   const role = `kr_dba_${Date.now()}`;
   await adminQuery(`CREATE ROLE ${role} LOGIN PASSWORD 'Db-start-1'`);
   try {
-    const { id: dbAsset } = await admin.ok('POST', '/api/assets', { name: 'test-pg', type: 'database', ...pgTarget(), protocol: 'postgres', tlsMode: 'off' });
+    const { id: dbAsset } = await admin.asset('PostgreSQL', { name: 'test-pg', ...pgTarget(), tlsMode: 'off' });
     const { id } = await admin.ok('POST', '/api/credentials', { assetId: dbAsset, username: role, kind: 'password', secret: 'Db-start-1', policyId });
     assert.deepEqual(await admin.ok('POST', `/api/credentials/${id}/rotate`), { ok: true });
 
@@ -143,6 +143,76 @@ test('a session runs, is watched, locked, recorded and replayed', async () => {
   assert.equal((await other.call('GET', `/api/records/${id}/replay`)).status, 404);
   const { client: approver } = await addPerson(server, admin, 'boss', 'Approver');
   await approver.ok('GET', `/api/records/${id}/replay`);
+});
+
+test('command rules stop a line before it runs, and every command is logged', async () => {
+  const { id: enclaveId } = await admin.ok('POST', '/api/enclaves', { name: 'Elsewhere' });
+  const rule = (name: string, patterns: string[], action: string, more = {}) => admin.ok('POST', '/api/command-rules', { name, kind: 'command', patterns, action, ...more });
+  // Harmless stand-ins: if a rule fails to stop them, they print a marker.
+  await rule('No blocked', ['printf'], 'block', { note: 'Ask the network team.' });
+  await rule('No suspended', ['expr'], 'suspend');
+  await rule('No ended', ['seq'], 'terminate');
+  await rule('Not for this server', ['echo'], 'terminate', { enclaveIds: [enclaveId] });
+  const commands = (id: string) => admin.ok('GET', `/api/records/${id}/commands`);
+  const settle = () => new Promise((r) => setTimeout(r, 500));
+
+  const { socket, id } = await openShell(await approved(accounts.krapp));
+  const has = (text: string) => until(() => socket.output.includes(text), text);
+  socket.type('echo ready-$((1+1))\r');
+  await has('ready-2');
+
+  // Typed key by key, with a mistake that is corrected.
+  for (const key of 'prinx\x7ftf blocked-%s one\r') socket.type(key);
+  await has('Command blocked by the rule "No blocked". Ask the network team.');
+  // The blocked line is gone from the prompt, so Enter does not run it after all.
+  socket.type('\r');
+  await settle();
+  // From history, where the keys alone say nothing.
+  socket.type('echo printf; true\r');
+  await settle();
+  for (const keys of ['\x1b[A', '\x01', '\x1b[C'.repeat(5), '\x7f'.repeat(5), '\r']) { socket.type(keys); await settle(); }
+  await until(() => socket.output.split('Command blocked').length === 3, 'block from history');
+  // Several lines at once, and one line split over two.
+  socket.type('echo first-$((2+1))\rpri\\\rntf blocked-%s two\recho dropped-$((1+1))\r');
+  await until(() => socket.output.split('Command blocked').length === 4, 'block in pasted text');
+  await has('first-3');
+
+  // A password typed at a hidden prompt is not written down.
+  socket.type('read -rs answer\r');
+  await settle();
+  socket.type('hunter2-secret\r');
+  socket.type('echo len-${#answer}\r');
+  await has('len-14');
+  socket.type('echo $((6*7))-is-it\r');
+  await has('42-is-it');
+
+  socket.type('sudo expr 40 + 2\r');
+  await has('Session suspended by the rule "No suspended"');
+  assert.ok(socket.messages.some((m) => m.t === 'lock' && m.v && m.by === 'No suspended'));
+  socket.type('echo while-$((1+1))-locked\r');
+  await settle();
+  await admin.ok('POST', `/api/records/${id}/lock`, { locked: false });
+  socket.type('\recho back-$((3+3))\r');
+  await has('back-6');
+
+  socket.type('true && seq 3\r');
+  assert.match(await until(() => socket.ended, 'end'), /command rule "No ended"/);
+  for (const text of ['blocked-one', 'blocked-two', 'dropped-2', 'while-2', '\n42\r\n']) assert.ok(!socket.output.includes(text), text);
+
+  await until(async () => (await commands(id)).some((c: any) => c.outcome === 'terminate'), 'saved command');
+  const log = await commands(id);
+  const lines = log.map((c: any) => `${c.outcome}: ${c.command}`);
+  for (const line of ['run: echo ready-$((1+1))', 'block: printf blocked-%s one', 'run: echo printf; true', 'block: printf; true', 'run: (hidden input)', 'suspend: sudo expr 40 + 2', 'terminate: true && seq 3']) assert.ok(lines.includes(line), `${line} in ${JSON.stringify(lines)}`);
+  assert.ok(!JSON.stringify(log).includes('hunter2'));
+
+  const record = (await user.ok('GET', '/api/records')).find((r: any) => r.id === id);
+  assert.equal(record.violations, 5);
+  assert.equal((await admin.ok('GET', '/api/commands?outcome=stopped&q=expr'))[0].rule, 'No suspended');
+  const audited = (await admin.ok('GET', '/api/audit?group=command')).map((e: any) => e.action);
+  for (const action of ['command.block', 'command.suspend', 'command.terminate']) assert.ok(audited.includes(action), action);
+  const replay = await admin.ok('GET', `/api/records/${id}/replay`);
+  assert.ok(JSON.stringify(replay.events).includes('Session ended by the rule'));
+  for (const r of await admin.ok('GET', '/api/command-rules')) await admin.ok('DELETE', `/api/command-rules/${r.id}`);
 });
 
 test('revoking, expiry and blocking a person cut a live session', async () => {

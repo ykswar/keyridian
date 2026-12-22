@@ -8,7 +8,8 @@ call() { curl -fsSk -b "$jar" -c "$jar" -H 'x-keyridian: 1' -X "$1" "https://loc
 token=$(sed -n 's/^KEYRIDIAN_SETUP_TOKEN=//p' .env)
 
 call POST /auth/setup "{\"token\":\"$token\",\"username\":\"smoke\",\"name\":\"Smoke test\",\"password\":\"$(openssl rand -hex 16)\"}" >/dev/null
-asset=$(call POST /assets '{"name":"demo-server","type":"linux","address":"demo-server","port":22,"protocol":"ssh"}' | jq -r .id)
+linux=$(call GET /archetypes | jq -r '.[] | select(.name == "Linux").id')
+asset=$(call POST /assets "{\"name\":\"demo-server\",\"archetypeId\":\"$linux\",\"address\":\"demo-server\",\"port\":22}" | jq -r .id)
 key=$(call GET /assets | jq -r '.[0].seenHostKey')
 call POST "/assets/$asset/confirm-host-key" "{\"fingerprint\":\"$key\"}" >/dev/null
 policy=$(call GET /policies | jq -r '.[] | select(.name == "Standard").id')

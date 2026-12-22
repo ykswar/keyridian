@@ -1,9 +1,10 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { can } from '../auth.ts';
+import type { User } from '../auth.ts';
 import type { Context } from '../context.ts';
 import { ROTATABLE } from '../rotation.ts';
-import { parse } from './validate.ts';
+import { idParam, parse } from './validate.ts';
 
 /** Quotes a CSV cell, and defuses text a spreadsheet would run as a formula. */
 export function csvCell(value: unknown): string {
@@ -14,7 +15,7 @@ export function csvCell(value: unknown): string {
 
 const auditFilter = z.object({
   q: z.string().trim().max(100).default(''),
-  group: z.enum(['', 'login', 'request', 'session', 'credential', 'asset', 'policy', 'user', 'role', 'settings']).default(''),
+  group: z.enum(['', 'login', 'request', 'session', 'credential', 'asset', 'command', 'rule', 'enclave', 'archetype', 'policy', 'user', 'role', 'settings']).default(''),
   from: z.iso.datetime({ offset: true }).optional(),
   to: z.iso.datetime({ offset: true }).optional(),
   before: z.coerce.number().int().positive().optional(),
@@ -25,8 +26,44 @@ const AUDIT_WHERE = `
     AND ($2 = '' OR split_part(action, '.', 1) = $2)
     AND ($3::timestamptz IS NULL OR at >= $3) AND ($4::timestamptz IS NULL OR at < $4) AND ($5::bigint IS NULL OR seq < $5)`;
 
+const commandFilter = z.object({
+  q: z.string().trim().max(100).default(''),
+  outcome: z.enum(['', 'run', 'stopped']).default(''),
+  from: z.iso.datetime({ offset: true }).optional(),
+  to: z.iso.datetime({ offset: true }).optional(),
+  before: z.coerce.number().int().positive().optional(),
+});
+
+const COMMANDS = `
+  SELECT x.id, x.at, u.display_name AS person, c.username AS account, a.name AS asset, e.name AS enclave, t.name AS archetype, x.command, x.outcome, x.rule, x.session_id
+  FROM session_commands x JOIN sessions s ON s.id = x.session_id JOIN users u ON u.id = s.user_id JOIN credentials c ON c.id = s.credential_id
+    JOIN assets a ON a.id = c.asset_id JOIN archetypes t ON t.id = a.archetype_id LEFT JOIN enclaves e ON e.id = a.enclave_id
+  WHERE ($1 = '' OR strpos(lower(concat_ws(' ', u.display_name, c.username, a.name, e.name, t.name, x.command, x.rule)), lower($1)) > 0)
+    AND ($2 = '' OR (x.outcome = 'run') = ($2 = 'run'))
+    AND ($3::timestamptz IS NULL OR x.at >= $3) AND ($4::timestamptz IS NULL OR x.at < $4) AND ($5::bigint IS NULL OR x.id < $5)
+  ORDER BY x.id DESC`;
+
+/** Who may ask for which account: the same rule that the request form applies. */
+const MATRIX = `
+  FROM users u JOIN roles r ON r.id = u.role_id JOIN policies p ON r.id = ANY(p.requester_roles) JOIN credentials c ON c.policy_id = p.id
+    JOIN assets a ON a.id = c.asset_id JOIN archetypes t ON t.id = a.archetype_id LEFT JOIN enclaves e ON e.id = a.enclave_id
+  WHERE u.active AND 'requests.create' = ANY(r.permissions)`;
+const OPEN_NOW = `EXISTS (SELECT 1 FROM requests q WHERE q.requester_id = u.id AND q.credential_id = c.id AND q.status = 'approved' AND q.expires_at > now())`;
+const MATRIX_ROW = `u.display_name AS person, u.username, r.name AS role, coalesce(e.name, '') AS enclave, t.name AS archetype, a.name AS asset, c.username AS account, p.name AS policy,
+  p.approvals_required AS approvals, ${OPEN_NOW} AS open_now, (SELECT max(s.started_at) FROM sessions s WHERE s.user_id = u.id AND s.credential_id = c.id) AS last_session`;
+
+const sheet = (columns: string[], rows: any[]) => [columns, ...rows.map((r) => columns.map((c) => r[c]))].map((line) => line.map(csvCell).join(',')).join('\r\n');
+const EXPORT_ROWS = 100_000;
+
 export async function insightRoutes(app: FastifyInstance, ctx: Context): Promise<void> {
   const { db, audit, health } = ctx;
+
+  const download = async (user: User, reply: FastifyReply, name: 'audit' | 'commands' | 'matrix', columns: string[], rows: any[]) => {
+    await audit.log(user, `${name}.exported`, '', { rows: rows.length });
+    reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', `attachment; filename="keyridian-${name}.csv"`).header('cache-control', 'no-store');
+    return sheet(columns, rows);
+  };
+  const csv = { config: { access: 'reports.view' as const, rateLimit: { max: 10, timeWindow: '1 minute' } } };
 
   app.get('/api/dashboard', { config: { access: 'any' } }, async (req) => {
     const u = req.user;
@@ -66,15 +103,50 @@ export async function insightRoutes(app: FastifyInstance, ctx: Context): Promise
   app.get('/api/audit/export.csv', { config: { access: 'reports.view', rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
     const f = parse(auditFilter, req.query);
     const columns = ['seq', 'at', 'actor_name', 'action', 'target', 'detail', 'ip', 'hash'];
-    const rows = await db.rows(`SELECT ${columns.join(', ')} FROM audit_log ${AUDIT_WHERE} ORDER BY seq DESC LIMIT 100000`, [f.q, f.group, f.from, f.to, null]);
-    await audit.log(req.user, 'audit.exported', '', { rows: rows.length });
-    reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', 'attachment; filename="keyridian-audit.csv"').header('cache-control', 'no-store');
-    return [columns, ...rows.map((r) => columns.map((c) => r[c]))].map((line) => line.map(csvCell).join(',')).join('\r\n');
+    const rows = await db.rows(`SELECT ${columns.join(', ')} FROM audit_log ${AUDIT_WHERE} ORDER BY seq DESC LIMIT ${EXPORT_ROWS}`, [f.q, f.group, f.from, f.to, null]);
+    return download(req.user, reply, 'audit', columns, rows);
   });
+
+  app.get('/api/commands', { config: { access: 'reports.view' } }, async (req) => {
+    const f = parse(commandFilter, req.query);
+    return db.rows(`${COMMANDS} LIMIT 100`, [f.q, f.outcome, f.from, f.to, f.before]);
+  });
+
+  app.get('/api/commands/export.csv', csv, async (req, reply) => {
+    const f = parse(commandFilter, req.query);
+    const rows = await db.rows(`${COMMANDS} LIMIT ${EXPORT_ROWS}`, [f.q, f.outcome, f.from, f.to, null]);
+    return download(req.user, reply, 'commands', ['at', 'person', 'account', 'asset', 'enclave', 'archetype', 'command', 'outcome', 'rule', 'session_id'], rows);
+  });
+
+  // User matrix: people down the side, enclaves or archetypes across the top.
+
+  app.get('/api/matrix', { config: { access: 'reports.view' } }, async (req) => {
+    const { by } = parse(z.object({ by: z.enum(['enclave', 'archetype']).default('enclave') }), req.query);
+    const group = by === 'enclave' ? 'e' : 't';
+    const [groups, people, cells] = await Promise.all([
+      db.rows(
+        `SELECT g.id, g.name, count(DISTINCT a.id) AS assets, count(c.id) AS accounts FROM assets a JOIN credentials c ON c.asset_id = a.id
+         LEFT JOIN ${by}s g ON g.id = a.${by}_id GROUP BY g.id ORDER BY g.name NULLS LAST`,
+      ),
+      db.rows('SELECT u.id, u.display_name AS name, r.name AS role FROM users u JOIN roles r ON r.id = u.role_id WHERE u.active ORDER BY u.display_name'),
+      db.rows(`SELECT u.id AS person, ${group}.id AS "group", count(c.id) AS accounts, count(DISTINCT a.id) AS assets, count(*) FILTER (WHERE ${OPEN_NOW}) AS open_now ${MATRIX} GROUP BY u.id, ${group}.id`),
+    ]);
+    return { groups, people, cells };
+  });
+
+  app.get('/api/matrix/:id', { config: { access: 'reports.view' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return db.rows(`SELECT ${MATRIX_ROW} ${MATRIX} AND u.id = $1 ORDER BY enclave, asset, account LIMIT 2000`, [id]);
+  });
+
+  app.get('/api/matrix/export.csv', csv, async (req, reply) =>
+    download(req.user, reply, 'matrix', ['person', 'username', 'role', 'enclave', 'archetype', 'asset', 'account', 'policy', 'approvals', 'open_now', 'last_session'],
+      await db.rows(`SELECT ${MATRIX_ROW} ${MATRIX} ORDER BY person, enclave, asset, account LIMIT ${EXPORT_ROWS}`)),
+  );
 
   app.get('/api/reports', { config: { access: 'reports.view' } }, async (req) => {
     const { days } = parse(z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }), req.query);
-    const [requests, sessions, people, accounts, rotation, unused] = await Promise.all([
+    const [requests, sessions, people, accounts, rotation, unused, stopped] = await Promise.all([
       db.rows("SELECT status, count(*) AS n FROM requests WHERE created_at > now() - make_interval(days => $1) GROUP BY status", [days]),
       db.one("SELECT count(*) AS n, coalesce(sum(duration_ms), 0)::bigint AS ms FROM sessions WHERE started_at > now() - make_interval(days => $1)", [days]),
       db.rows(
@@ -102,7 +174,12 @@ export async function insightRoutes(app: FastifyInstance, ctx: Context): Promise
          HAVING coalesce(max(q.created_at), '-infinity') < now() - make_interval(days => $1) ORDER BY 1 LIMIT 50`,
         [days],
       ),
+      db.rows(
+        `SELECT u.display_name AS name, x.rule, x.outcome, count(*) AS n, max(x.at) AS last FROM session_commands x JOIN sessions s ON s.id = x.session_id JOIN users u ON u.id = s.user_id
+         WHERE x.outcome <> 'run' AND x.at > now() - make_interval(days => $1) GROUP BY u.id, x.rule, x.outcome ORDER BY n DESC, 1 LIMIT 50`,
+        [days],
+      ),
     ]);
-    return { days, requests, sessions, people, accounts, rotation, unused };
+    return { days, requests, sessions, people, accounts, rotation, unused, stopped };
   });
 }

@@ -154,3 +154,14 @@ dl.facts dd { margin: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .btn, .chip, .nav a { transition: background-color 0.12s; }
 }
+
+.commands { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; }
+.commands li + li { border-top: 1px solid var(--line); }
+.commands li > * { display: flex; flex-wrap: wrap; gap: 4px 14px; width: 100%; padding: 8px 12px; border: 0; background: none; color: inherit; text-align: left; }
+.commands button { cursor: pointer; }
+.commands button:hover { background: var(--bg); }
+.commands [aria-current] > * { box-shadow: inset 3px 0 0 var(--acc); background: var(--bg); }
+
+.matrix th, .matrix td { white-space: nowrap; }
+.matrix td button { border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; background: color-mix(in srgb, var(--acc) 12%, transparent); color: var(--ink); cursor: pointer; text-align: left; }
+.matrix td button:hover { border-color: var(--acc); }

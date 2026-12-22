@@ -3,9 +3,11 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { WebSocket } from 'ws';
 import type { Client, ClientChannel } from 'ssh2';
 import type { Actor, Audit } from './audit.ts';
+import { CommandReader, HIDDEN, RUNS_LINE } from './commands.ts';
+import type { CommandRule, CommandRules, Scope } from './commands.ts';
 import type { Vault } from './crypto.ts';
-import type { Db } from './db.ts';
-import { conflict, HttpError, messageOf, notFound } from './errors.ts';
+import type { Db, Queryable } from './db.ts';
+import { conflict, forbidden, HttpError, messageOf, notFound } from './errors.ts';
 import type { Recorder, RecordingStore } from './recorder.ts';
 import { secretContext } from './rotation.ts';
 import type { SettingsStore } from './settings.ts';
@@ -13,6 +15,7 @@ import { connect, shell } from './ssh.ts';
 
 const BACKLOG_CHARS = 200_000;
 const HIGH_WATER = 1024 * 1024;
+const MAX_WAITING_INPUT = 1024 * 1024;
 
 export const recordingKeyContext = (sessionId: string) => `recording-key:${sessionId}`;
 
@@ -28,6 +31,13 @@ interface Live {
   expiresAt: Date;
   lastInput: number;
   locked: boolean;
+  /** Name of the command rule that suspended the session, if one did. */
+  lockedBy: string;
+  scope: Scope;
+  reader: CommandReader;
+  /** Input is handled one message at a time, because a line is checked before it runs. */
+  input: Promise<void>;
+  waitingInput: number;
   cols: number;
   rows: number;
   backlog: string;
@@ -59,24 +69,26 @@ export class Gateway {
   #store: RecordingStore;
   #settings: SettingsStore;
   #log: FastifyBaseLogger;
+  #rules: CommandRules;
 
-  constructor(deps: { db: Db; vault: Vault; audit: Audit; store: RecordingStore; settings: SettingsStore; log: FastifyBaseLogger }) {
+  constructor(deps: { rules: CommandRules; db: Db; vault: Vault; audit: Audit; store: RecordingStore; settings: SettingsStore; log: FastifyBaseLogger }) {
     this.#db = deps.db;
     this.#vault = deps.vault;
     this.#audit = deps.audit;
     this.#store = deps.store;
     this.#settings = deps.settings;
     this.#log = deps.log;
+    this.#rules = deps.rules;
   }
 
-  state(id: string): { locked: boolean; expiresAt: Date } | null {
+  state(id: string): { locked: boolean; lockedBy: string; expiresAt: Date } | null {
     const live = this.#live.get(id);
-    return live && !live.ending ? { locked: live.locked, expiresAt: live.expiresAt } : null;
+    return live && !live.ending ? { locked: live.locked, lockedBy: live.lockedBy, expiresAt: live.expiresAt } : null;
   }
 
   async #grant(requestId: string, userId: string) {
     const grant = await this.#db.one(
-      `SELECT r.id, r.expires_at, r.credential_id, c.username, c.kind, c.secret, a.name AS asset_name, a.address, a.port, a.protocol, a.host_key
+      `SELECT r.id, r.expires_at, r.credential_id, c.username, c.kind, c.secret, a.name AS asset_name, a.address, a.port, a.protocol, a.host_key, a.type, a.enclave_id, a.archetype_id
        FROM requests r JOIN credentials c ON c.id = r.credential_id JOIN assets a ON a.id = c.asset_id
        WHERE r.id = $1 AND r.requester_id = $2 AND r.mode = 'session' AND r.status = 'approved' AND r.expires_at > now()`,
       [requestId, userId],
@@ -131,6 +143,11 @@ export class Gateway {
         expiresAt: grant.expires_at,
         lastInput: Date.now(),
         locked: false,
+        lockedBy: '',
+        scope: { type: grant.type, enclaveId: grant.enclave_id, archetypeId: grant.archetype_id },
+        reader: new CommandReader(size.cols, size.rows),
+        input: Promise.resolve(),
+        waitingInput: 0,
         backlog: '',
         watchers: new Map(),
         ending: null,
@@ -150,6 +167,72 @@ export class Gateway {
     }
   }
 
+  /** Shows text to everyone who looks at the session, and records it. */
+  #show(live: Live, text: string): void {
+    live.recorder.add('o', text);
+    live.reader.output(text);
+    live.backlog = (live.backlog + text).slice(-BACKLOG_CHARS);
+    send(live.owner, { t: 'o', d: text });
+    for (const watcher of live.watchers.keys()) {
+      // A watcher that cannot keep up is dropped so that it never slows the session down.
+      if (watcher.bufferedAmount > HIGH_WATER * 4) watcher.close(1013, 'Too slow');
+      else send(watcher, { t: 'o', d: text });
+    }
+  }
+
+  /** Passes keys on to the server. A line only runs after it was checked against the command rules and logged. */
+  async #type(live: Live, text: string): Promise<void> {
+    const usable = () => !live.ending && !live.locked && live.expiresAt.getTime() > Date.now();
+    for (let rest = text; rest && usable(); ) {
+      const at = rest.search(RUNS_LINE);
+      const keys = at < 0 ? rest : rest.slice(0, at);
+      if (keys) {
+        await live.reader.keys(keys);
+        live.channel.write(keys);
+      }
+      if (at < 0) return;
+      const { command, readings } = await live.reader.submit(rest[at]);
+      if (!usable()) return live.reader.held();
+      const rule = readings.length ? this.#rules.find(readings, live.scope) : null;
+      if (rule) return this.#enforce(live, rule, command ?? HIDDEN);
+      if (command) await this.#logCommand(this.#db.pool, live, command, 'run', '');
+      if (!usable()) return live.reader.held();
+      live.channel.write(rest[at]);
+      rest = rest.slice(at + 1);
+    }
+  }
+
+  async #logCommand(client: Queryable, live: Live, command: string, outcome: string, rule: string): Promise<void> {
+    await client.query('INSERT INTO session_commands (session_id, at, offset_ms, command, outcome, rule) VALUES ($1, now(), $2, $3, $4, $5)', [
+      // PostgreSQL cannot store a NUL.
+      live.id, live.recorder.elapsed, command.replaceAll('\0', ''), outcome, rule,
+    ]);
+  }
+
+  async #enforce(live: Live, rule: CommandRule, command: string): Promise<void> {
+    const did = { block: 'Command blocked', suspend: 'Session suspended', terminate: 'Session ended' }[rule.action];
+    if (rule.action === 'suspend') {
+      live.locked = true;
+      live.lockedBy = rule.name;
+    }
+    // Ctrl-C drops the line, so that it cannot run later.
+    if (rule.action !== 'terminate') live.channel.write('\x03');
+    live.reader.held();
+    this.#show(live, `\r\n\x1b[1;31m[Keyridian] ${did} by the rule "${rule.name}".${rule.note ? ` ${rule.note}` : ''}\x1b[0m\r\n`);
+    // Cut the session first, and log after: a slow database must not keep it open.
+    const ended = rule.action === 'terminate' ? this.end(live.id, `Ended by the command rule "${rule.name}"`) : undefined;
+    if (rule.action === 'suspend') this.#sayLocked(live);
+    await this.#db.tx(async (client) => {
+      await this.#logCommand(client, live, command, rule.action, rule.name);
+      await this.#audit.logIn(client, live.actor, `command.${rule.action}`, live.label, { session: live.id, command: command.slice(0, 500), rule: rule.name });
+    });
+    await ended;
+  }
+
+  #sayLocked(live: Live): void {
+    for (const socket of [live.owner, ...live.watchers.keys()]) send(socket, { t: 'lock', v: live.locked, by: live.lockedBy });
+  }
+
   #wire(live: Live): void {
     const { channel, owner, recorder } = live;
     recorder.add('r', `${live.cols}x${live.rows}`);
@@ -158,18 +241,11 @@ export class Gateway {
     const onOutput = (decoder: StringDecoder) => (chunk: Buffer) => {
       const text = decoder.write(chunk);
       if (!text || live.ending) return;
-      recorder.add('o', text);
-      live.backlog = (live.backlog + text).slice(-BACKLOG_CHARS);
-      send(owner, { t: 'o', d: text });
-      for (const watcher of live.watchers.keys()) {
-        // A watcher that cannot keep up is dropped so that it never slows the session down.
-        if (watcher.bufferedAmount > HIGH_WATER * 4) watcher.close(1013, 'Too slow');
-        else send(watcher, { t: 'o', d: text });
-      }
-      if (owner.bufferedAmount > HIGH_WATER) {
+      this.#show(live, text);
+      if (owner.bufferedAmount > HIGH_WATER || live.reader.waiting > HIGH_WATER) {
         channel.pause();
         const timer = setInterval(() => {
-          if (owner.bufferedAmount < HIGH_WATER / 2 || owner.readyState !== owner.OPEN) {
+          if ((owner.bufferedAmount < HIGH_WATER / 2 && live.reader.waiting < HIGH_WATER / 2) || owner.readyState !== owner.OPEN) {
             clearInterval(timer);
             channel.resume();
           }
@@ -192,9 +268,19 @@ export class Gateway {
       if (message.t === 'i' && typeof message.d === 'string') {
         if (live.locked || live.expiresAt.getTime() <= Date.now()) return;
         live.lastInput = Date.now();
-        channel.write(message.d);
+        const text = message.d;
+        live.waitingInput += text.length;
+        if (live.waitingInput > MAX_WAITING_INPUT) return void this.end(live.id, 'Too much input at once');
+        live.input = live.input
+          .then(() => this.#type(live, text))
+          .catch((error) => {
+            this.#log.error({ err: error, session: live.id }, 'input could not be checked');
+            return this.end(live.id, 'A command could not be logged, so the session was stopped');
+          })
+          .finally(() => (live.waitingInput -= text.length));
       } else if (message.t === 'r') {
         Object.assign(live, clampSize(message.c, message.r));
+        live.reader.resize(live.cols, live.rows);
         channel.setWindow(live.rows, live.cols, 0, 0);
         recorder.add('r', `${live.cols}x${live.rows}`);
         for (const watcher of live.watchers.keys()) send(watcher, { t: 'r', c: live.cols, r: live.rows });
@@ -209,7 +295,7 @@ export class Gateway {
     if (!live || live.ending) throw notFound('Live session');
     send(socket, { t: 'r', c: live.cols, r: live.rows });
     send(socket, { t: 'o', d: live.backlog });
-    send(socket, { t: 'lock', v: live.locked });
+    send(socket, { t: 'lock', v: live.locked, by: live.lockedBy });
     live.watchers.set(socket, loginHash);
     socket.on('close', () => live.watchers.delete(socket));
   }
@@ -217,9 +303,12 @@ export class Gateway {
   async setLocked(id: string, locked: boolean, actor: Actor): Promise<void> {
     const live = this.#live.get(id);
     if (!live || live.ending) throw notFound('Live session');
+    if (!locked && live.lockedBy && live.userId === actor.id) throw forbidden('A command rule suspended your session, so someone else has to unlock it.');
+    const rule = live.lockedBy;
     live.locked = locked;
-    for (const socket of [live.owner, ...live.watchers.keys()]) send(socket, { t: 'lock', v: locked });
-    await this.#audit.log(actor, locked ? 'session.locked' : 'session.unlocked', live.label, { session: id, user: live.actor.name });
+    live.lockedBy = '';
+    this.#sayLocked(live);
+    await this.#audit.log(actor, locked ? 'session.locked' : 'session.unlocked', live.label, { session: id, user: live.actor.name, ...(rule && { suspendedBy: rule }) });
   }
 
   end(id: string, reason: string, by?: Actor): Promise<void> {
@@ -256,6 +345,7 @@ export class Gateway {
     } catch (error) {
       this.#log.error({ err: error, session: live.id }, 'session end was not saved');
     } finally {
+      live.reader.dispose();
       this.#live.delete(live.id);
     }
   }

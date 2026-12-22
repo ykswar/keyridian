@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api, useApi } from '../api.ts';
-import { minutes, plural } from '../format.ts';
-import { Check, Confirm, Empty, Field, FormDialog, PageHead, Problem, useMe } from '../ui.tsx';
+import { minutes, plural, TYPE } from '../format.ts';
+import { Check, Chips, Confirm, Empty, Field, FormDialog, PageHead, Problem, useAction, useMe } from '../ui.tsx';
 
 function PolicyForm({ policy, onClose, onDone }: { policy?: any; onClose: () => void; onDone: () => void }) {
   const { data } = useApi<{ roles: any[] }>('/roles');
@@ -43,18 +43,122 @@ function PolicyForm({ policy, onClose, onDone }: { policy?: any; onClose: () => 
   );
 }
 
+const ACTION: Record<string, string> = { block: 'Block the command', suspend: 'Suspend the session', terminate: 'End the session' };
+const RESTARTS = ['reboot', 'shutdown', 'poweroff', 'halt', 'init 0', 'init 6', 'telinit 0', 'telinit 6', 'systemctl reboot', 'systemctl poweroff', 'systemctl halt', 'Restart-Computer', 'Stop-Computer', 'reload', 'request restart system', 'request shutdown system'];
+
+function PickMany({ legend, everything, items, chosen, onChange }: { legend: string; everything: string; items: any[]; chosen: string[]; onChange: (ids: string[]) => void }) {
+  const [some, setSome] = useState(chosen.length > 0);
+  return (
+    <fieldset style={{ border: 0, padding: 0, margin: 0 }} className="col">
+      <legend className="small" style={{ padding: 0, marginBottom: 6 }}>{legend}</legend>
+      <Check label={everything} checked={!some} onChange={(all) => { setSome(!all); if (all) onChange([]); }} />
+      {some && items.map((i) => <Check key={i.id} label={i.name} checked={chosen.includes(i.id)} onChange={(on) => onChange(on ? [...chosen, i.id] : chosen.filter((x) => x !== i.id))} />)}
+      {some && !chosen.length && <div className="small warn">Nothing is ticked, so the rule applies everywhere.</div>}
+    </fieldset>
+  );
+}
+
+function RuleForm({ rule, onClose, onDone }: { rule?: any; onClose: () => void; onDone: () => void }) {
+  const enclaves = useApi<any[]>('/enclaves');
+  const archetypes = useApi<any[]>('/archetypes');
+  const [form, setForm] = useState({
+    name: rule?.name ?? '', kind: (rule?.kind ?? 'command') as 'command' | 'contains', patterns: (rule?.patterns.join('\n') ?? '') as string, action: rule?.action ?? 'suspend',
+    note: rule?.note ?? '', enabled: rule?.enabled ?? true, enclaveIds: (rule?.enclave_ids ?? []) as string[], archetypeIds: (rule?.archetype_ids ?? []) as string[],
+  });
+  const [sample, setSample] = useState({ line: '', type: 'linux' });
+  const [verdict, setVerdict] = useState<boolean | null>(null);
+  const attempt = useAction();
+  const set = (change: Partial<typeof form>) => { setForm({ ...form, ...change }); setVerdict(null); };
+  const patterns = form.patterns.split('\n').map((p) => p.trim()).filter(Boolean);
+  return (
+    <FormDialog title={rule ? `Change ${rule.name}` : 'Add command rule'} submit="Save rule" onClose={onClose} onDone={onDone} onSubmit={() => api(rule ? 'PUT' : 'POST', rule ? `/command-rules/${rule.id}` : '/command-rules', { ...form, patterns })}>
+      <Field label="Name"><input className="input" required maxLength={60} placeholder="No restarts" value={form.name} onChange={(e) => set({ name: e.target.value })} /></Field>
+      <Field label="Look for">
+        <select className="input" value={form.kind} onChange={(e) => set({ kind: e.target.value as typeof form.kind })}>
+          <option value="command">A command, also behind sudo, pipes and bash -c</option>
+          <option value="contains">Text anywhere in the line</option>
+        </select>
+      </Field>
+      <Field label={form.kind === 'command' ? 'Commands, one per line' : 'Texts, one per line'} hint={form.kind === 'command' ? 'Words after the command have to appear too: "systemctl reboot" leaves "systemctl status" alone. * stands for any text, as in "mkfs*".' : 'Capital letters make no difference.'}>
+        <textarea className="input mono" required rows={5} value={form.patterns} onChange={(e) => set({ patterns: e.target.value })} />
+      </Field>
+      {form.kind === 'command' && <div><button type="button" className="btn sm" onClick={() => set({ patterns: [...new Set([...patterns, ...RESTARTS])].join('\n') })}>Add restart and shutdown commands</button></div>}
+      <Field label="What happens">
+        <select className="input" value={form.action} onChange={(e) => set({ action: e.target.value })}>
+          <option value="block">Block: the command does not run, the session goes on</option>
+          <option value="suspend">Suspend: also lock the input until someone else unlocks it</option>
+          <option value="terminate">Terminate: end the session at once</option>
+        </select>
+      </Field>
+      <Field label="Message to the person"><input className="input" maxLength={200} placeholder="Ask the operations team first." value={form.note} onChange={(e) => set({ note: e.target.value })} /></Field>
+      <div className="grid2">
+        <PickMany legend="Enclaves" everything="Every enclave" items={enclaves.data ?? []} chosen={form.enclaveIds} onChange={(enclaveIds) => set({ enclaveIds })} />
+        <PickMany legend="Archetypes" everything="Every archetype" items={archetypes.data ?? []} chosen={form.archetypeIds} onChange={(archetypeIds) => set({ archetypeIds })} />
+      </div>
+      <Check label="This rule is on" checked={form.enabled} onChange={(enabled) => set({ enabled })} />
+      <h3>Try it</h3>
+      <div className="row">
+        <input className="input mono" style={{ flex: '1 1 200px', width: 'auto' }} aria-label="Example line" placeholder="sudo reboot" value={sample.line} onChange={(e) => { setSample({ ...sample, line: e.target.value }); setVerdict(null); }} />
+        <select className="input" style={{ width: 'auto' }} aria-label="System" value={sample.type} onChange={(e) => { setSample({ ...sample, type: e.target.value }); setVerdict(null); }}>{Object.entries(TYPE).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+        <button type="button" className="btn" disabled={!sample.line || !patterns.length || attempt.busy} onClick={() => attempt.run(async () => setVerdict((await api('POST', '/command-rules/try', { kind: form.kind, patterns, ...sample })).matches))}>Try</button>
+      </div>
+      <Problem>{attempt.error}</Problem>
+      {verdict !== null && <div role="status" className={`notice ${verdict ? 'bad' : ''}`}>{verdict ? 'The rule stops this line.' : 'The rule lets this line through.'}</div>}
+    </FormDialog>
+  );
+}
+
+function CommandRules({ manage }: { manage: boolean }) {
+  const { data, error, reload } = useApi<any[]>('/command-rules');
+  const [dialog, setDialog] = useState<{ kind: 'edit' | 'remove'; rule?: any } | null>(null);
+  const close = () => setDialog(null);
+  const done = () => { close(); void reload(); };
+  return (
+    <section className="card col">
+      <div className="row between"><h2>Command rules</h2>{manage && <button className="btn primary" onClick={() => setDialog({ kind: 'edit' })}>Add command rule</button>}</div>
+      <p className="soft small">Keyridian checks every line in an SSH session before it runs. A change applies at once, also to sessions that are open. Rules read what is typed, so a script, an alias or encoded text can still hide a command. For a hard limit, also restrict the account on the server itself.</p>
+      <Problem>{error}</Problem>
+      <div className="scroll">
+        <table className="log" style={{ minWidth: 820 }}>
+          {!!data?.length && <thead><tr><th>Rule</th><th>Looks for</th><th>What happens</th><th>Where</th><th>Stopped, last 30 days</th><th /></tr></thead>}
+          <tbody>
+            {data?.map((r) => (
+              <tr key={r.id}>
+                <td className="name">{r.name}{!r.enabled && <div className="warn tiny" style={{ fontWeight: 400 }}>Turned off</div>}</td>
+                <td style={{ maxWidth: 300 }}><span className="mono">{r.patterns.slice(0, 6).join(', ')}</span>{r.patterns.length > 6 && <span className="muted tiny"> and {r.patterns.length - 6} more</span>}{r.kind === 'contains' && <div className="muted tiny">Anywhere in the line</div>}</td>
+                <td>{ACTION[r.action]}</td>
+                <td>{r.enclaves.join(', ') || 'Every enclave'}<div className="muted tiny">{r.archetypes.join(', ') || 'Every archetype'}</div></td>
+                <td>{r.hits}</td>
+                <td className="actions">{manage && <><button className="link" onClick={() => setDialog({ kind: 'edit', rule: r })}>Change</button><button className="link danger" onClick={() => setDialog({ kind: 'remove', rule: r })}>Remove</button></>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {data && !data.length && <Empty>No command rules yet, so every command is allowed. All of them are logged.</Empty>}
+      </div>
+      {dialog?.kind === 'edit' && <RuleForm rule={dialog.rule} onClose={close} onDone={done} />}
+      {dialog?.kind === 'remove' && <Confirm title={`Remove ${dialog.rule.name}`} text="People can run these commands again right away. What the rule stopped before stays in the logs." action="Remove rule" onClose={close} onDone={done} onConfirm={() => api('DELETE', `/command-rules/${dialog.rule.id}`)} />}
+    </section>
+  );
+}
+
 export function Policies() {
   const me = useMe();
   const manage = me.can('policies.manage');
+  const [tab, setTab] = useState<'access' | 'commands'>('access');
   const { data, error, reload } = useApi<any[]>('/policies');
   const [dialog, setDialog] = useState<{ kind: 'edit' | 'remove'; policy?: any } | null>(null);
   const close = () => setDialog(null);
   const done = () => { close(); void reload(); };
   return (
     <>
-      <PageHead title="Policies">{manage && <button className="btn primary" onClick={() => setDialog({ kind: 'edit' })}>Add policy</button>}</PageHead>
-      <Problem>{error}</Problem>
-      <div style={{ display: 'grid', gap: 20, gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))' }}>
+      <PageHead title="Policies">
+        <Chips label="View" value={tab} options={[['access', 'Access policies'], ['commands', 'Command rules']]} onChange={setTab} />
+        {tab === 'access' && manage && <button className="btn primary" onClick={() => setDialog({ kind: 'edit' })}>Add policy</button>}
+      </PageHead>
+      {tab === 'commands' && <CommandRules manage={manage} />}
+      {tab === 'access' && <Problem>{error}</Problem>}
+      {tab === 'access' && <div style={{ display: 'grid', gap: 20, gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))' }}>
         {data?.map((p) => (
           <section className="card col" key={p.id}>
             <div className="row between"><h2>{p.name}</h2><span className="small muted">{plural(p.accounts, 'account')}</span></div>
@@ -71,8 +175,8 @@ export function Policies() {
             {manage && <div className="row" style={{ marginTop: 'auto' }}><button className="btn sm" onClick={() => setDialog({ kind: 'edit', policy: p })}>Change</button><button className="link danger" onClick={() => setDialog({ kind: 'remove', policy: p })}>Remove</button></div>}
           </section>
         ))}
-      </div>
-      {data && !data.length && <section className="card"><Empty>No policies yet.</Empty></section>}
+      </div>}
+      {tab === 'access' && data && !data.length && <section className="card"><Empty>No policies yet.</Empty></section>}
       {dialog?.kind === 'edit' && <PolicyForm policy={dialog.policy} onClose={close} onDone={done} />}
       {dialog?.kind === 'remove' && <Confirm title={`Remove ${dialog.policy.name}`} text="Accounts that use it have to move to another policy first." action="Remove policy" onClose={close} onDone={done} onConfirm={() => api('DELETE', `/policies/${dialog.policy.id}`)} />}
     </>

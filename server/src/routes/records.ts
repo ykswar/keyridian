@@ -10,7 +10,9 @@ import { idParam, parse, uuid } from './validate.ts';
 
 const LIST = `
   SELECT s.id, s.user_id, s.started_at, s.ended_at, s.end_reason, s.duration_ms, s.recording_state, s.recording_bytes, s.recording_sha256, s.client_ip,
-         s.request_id, r.expires_at, r.reason, r.ticket, u.display_name AS person, c.username AS account, a.name AS asset, a.type AS asset_type
+         s.request_id, r.expires_at, r.reason, r.ticket, u.display_name AS person, c.username AS account, a.name AS asset, a.type AS asset_type,
+         (SELECT count(*) FROM session_commands x WHERE x.session_id = s.id) AS commands,
+         (SELECT count(*) FROM session_commands x WHERE x.session_id = s.id AND x.outcome <> 'run') AS violations
   FROM sessions s JOIN requests r ON r.id = s.request_id JOIN users u ON u.id = s.user_id JOIN credentials c ON c.id = s.credential_id JOIN assets a ON a.id = c.asset_id`;
 
 export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<void> {
@@ -41,6 +43,12 @@ export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<
     await audit.log(req.user, 'session.replayed', row.label, { session: id, user: row.person, complete });
     reply.header('cache-control', 'no-store');
     return { events, complete };
+  });
+
+  app.get('/api/records/:id/commands', { config: { access: 'any' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    await visible(id, req.user);
+    return db.rows('SELECT id, at, offset_ms, command, outcome, rule FROM session_commands WHERE session_id = $1 ORDER BY id LIMIT 5000', [id]);
   });
 
   app.post('/api/records/:id/lock', { config: { access: 'records.control' } }, async (req) => {

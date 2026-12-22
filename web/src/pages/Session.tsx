@@ -10,7 +10,7 @@ export function Session() {
   const { requestId = '' } = useParams();
   const { data } = useApi<any[]>('/requests', 30_000);
   const request = data?.find((r) => r.id === requestId);
-  const [state, setState] = useState<{ ended?: string; locked?: boolean; id?: string }>({});
+  const [state, setState] = useState<{ ended?: string; locked?: boolean; lockedBy?: string; id?: string }>({});
   const live = !!state.id && !state.ended;
 
   useEffect(() => {
@@ -33,10 +33,10 @@ export function Session() {
         </div>
         <span className="key small"><span className={`dot ${live ? '' : 'off'}`} />{state.ended ? 'Ended' : !live ? 'Connecting' : state.locked ? 'Recording, input locked' : 'Recording'}</span>
       </div>
-      {state.locked && live && <div className="notice warn">An administrator locked your input. You can still see the session.</div>}
+      {state.locked && live && <div className="notice warn">{state.lockedBy ? `The command rule "${state.lockedBy}" suspended this session. Someone who controls sessions has to unlock it in Records.` : 'An administrator locked your input.'} You can still see the session.</div>}
       {state.ended && <div className="notice bad" role="alert">{state.ended}. You can close this tab.</div>}
       <OwnTerminal requestId={requestId} onState={(s) => setState((old) => ({ ...old, ...s }))} />
-      <p className="tiny muted">Everything shown here is recorded. Closing this tab ends the session.</p>
+      <p className="tiny muted">Everything shown here and every command you type is recorded. Closing this tab ends the session.</p>
     </main>
   );
 }
