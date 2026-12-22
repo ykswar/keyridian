@@ -2,9 +2,11 @@ import type { FastifyInstance } from 'fastify';
 import { isIP } from 'node:net';
 import ssh2 from 'ssh2';
 import { z } from 'zod';
+import type { User } from '../auth.ts';
 import { can } from '../auth.ts';
 import type { Context } from '../context.ts';
-import { badRequest, conflict, notFound } from '../errors.ts';
+import type { Queryable } from '../db.ts';
+import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { LINUX_USER, ROTATABLE, secretContext } from '../rotation.ts';
 import { fingerprint } from '../ssh.ts';
 import { idParam, isForeignKeyViolation, isUniqueViolation, parse, required, text, uuid } from './validate.ts';
@@ -20,6 +22,14 @@ const assetBody = z.object({
   tlsMode: z.enum(['off', 'require', 'verify']).default('verify'),
   notes: text(500).default(''),
 });
+
+/** Vault secrets are sent to whatever server an asset points at, so redirecting an asset that has accounts needs the right to manage those accounts too. */
+async function mayRedirect(client: Queryable, user: User, assetId: string): Promise<void> {
+  if (can(user, 'credentials.manage')) return;
+  if ((await client.query('SELECT 1 FROM credentials WHERE asset_id = $1 LIMIT 1', [assetId])).rowCount) {
+    throw forbidden('This asset has accounts in the vault, so only someone who manages credentials can change where it points.');
+  }
+}
 
 const secretBody = z.string().min(1, 'is required').max(20000);
 
@@ -80,6 +90,7 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
         if (!old) throw notFound('Asset');
         // A new address is a new server until someone confirms its host key.
         const changed = old.address !== b.address || old.port !== b.port || old.protocol !== b.protocol;
+        if (changed || old.tls_mode !== b.tlsMode) await mayRedirect(client, req.user, id);
         await client.query(
           `UPDATE assets SET name=$2, type=$3, address=$4, port=$5, protocol=$6, tls_mode=$7, notes=$8,
              host_key = CASE WHEN $9 THEN NULL ELSE host_key END, seen_host_key = CASE WHEN $9 THEN NULL ELSE seen_host_key END WHERE id = $1`,
@@ -106,6 +117,7 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
       const row = (await client.query('SELECT name, seen_host_key FROM assets WHERE id = $1 FOR UPDATE', [id])).rows[0];
       // The person confirms the fingerprint they saw, not whatever was scanned since.
       if (!row?.seen_host_key || fingerprint(row.seen_host_key) !== body.fingerprint) throw conflict('The host key changed while you were looking. Check it again.');
+      await mayRedirect(client, req.user, id);
       await client.query('UPDATE assets SET host_key = seen_host_key WHERE id = $1', [id]);
       await audit.logIn(client, req.user, 'asset.host_key_confirmed', row.name, { fingerprint: body.fingerprint });
     });

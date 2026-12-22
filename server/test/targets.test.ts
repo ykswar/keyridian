@@ -66,6 +66,15 @@ test('a manager account changes the password of another account with sudo', asyn
   assert.equal((await admin.ok('POST', `/api/credentials/${accounts.krapp}/test`)).state, 'ok');
 });
 
+test('a rotation that never got in reports that nothing changed', async () => {
+  const id = (await admin.ok('POST', '/api/credentials', { assetId, username: 'ghost', kind: 'password', secret: 'x', policyId })).id;
+  await server.ctx.db.pool.query('UPDATE credentials SET is_manager = false WHERE id = $1', [accounts.krmanager]);
+  assert.equal((await admin.ok('POST', `/api/credentials/${id}/rotate`)).ok, false);
+  await server.ctx.db.pool.query('UPDATE credentials SET is_manager = true WHERE id = $1', [accounts.krmanager]);
+  const { rows } = await server.ctx.db.pool.query('SELECT rotation_state, pending_secret FROM credentials WHERE id = $1', [id]);
+  assert.deepEqual(rows[0], { rotation_state: 'failed', pending_secret: null });
+});
+
 test('a half finished rotation is recovered', async () => {
   const { db, vault } = server.ctx;
   const id = accounts.krapp;

@@ -1,0 +1,42 @@
+import { useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { useApi } from '../api.ts';
+import { Logo } from '../brand.tsx';
+import { timeLeft } from '../format.ts';
+import { OwnTerminal } from '../terminal.tsx';
+
+/** One session, in its own tab. */
+export function Session() {
+  const { requestId = '' } = useParams();
+  const { data } = useApi<any[]>('/requests', 30_000);
+  const request = data?.find((r) => r.id === requestId);
+  const [state, setState] = useState<{ ended?: string; locked?: boolean; id?: string }>({});
+  const live = !!state.id && !state.ended;
+
+  useEffect(() => {
+    if (request) document.title = `${request.account} on ${request.asset}`;
+  }, [request]);
+  useEffect(() => {
+    if (!live) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    addEventListener('beforeunload', warn);
+    return () => removeEventListener('beforeunload', warn);
+  }, [live]);
+
+  return (
+    <main className="main col">
+      <div className="row">
+        <Logo size={28} />
+        <div style={{ marginRight: 'auto' }}>
+          <h1 style={{ fontSize: 20 }}>{request ? `${request.account} on ${request.asset}` : 'Session'}</h1>
+          <div className="small muted">{request?.expires_at && timeLeft(request.expires_at)}</div>
+        </div>
+        <span className="key small"><span className={`dot ${live ? '' : 'off'}`} />{state.ended ? 'Ended' : !live ? 'Connecting' : state.locked ? 'Recording, input locked' : 'Recording'}</span>
+      </div>
+      {state.locked && live && <div className="notice warn">An administrator locked your input. You can still see the session.</div>}
+      {state.ended && <div className="notice bad" role="alert">{state.ended}. You can close this tab.</div>}
+      <OwnTerminal requestId={requestId} onState={(s) => setState((old) => ({ ...old, ...s }))} />
+      <p className="tiny muted">Everything shown here is recorded. Closing this tab ends the session.</p>
+    </main>
+  );
+}

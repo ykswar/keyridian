@@ -1,0 +1,86 @@
+const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+const day = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
+export const clock = (value: string) => time.format(new Date(value));
+
+export function when(value: string | null | undefined, empty = 'Never'): string {
+  if (!value) return empty;
+  const date = new Date(value);
+  const today = new Date();
+  const days = Math.round((new Date(date).setHours(0, 0, 0, 0) - new Date(today).setHours(0, 0, 0, 0)) / 86_400_000);
+  const name = days === 0 ? 'Today' : days === -1 ? 'Yesterday' : days === 1 ? 'Tomorrow' : day.format(date);
+  return `${name}, ${time.format(date)}`;
+}
+
+export function minutes(n: number): string {
+  const h = Math.floor(n / 60);
+  const m = n % 60;
+  return [h && `${h} h`, (m || !h) && `${m} min`].filter(Boolean).join(' ');
+}
+
+export function timeLeft(until: string): string {
+  const left = Math.ceil((new Date(until).getTime() - Date.now()) / 60_000);
+  return left <= 0 ? 'ending now' : `${minutes(left)} left`;
+}
+
+export function duration(ms: number | null): string {
+  const s = Math.round((ms ?? 0) / 1000);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+}
+
+export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+export const TYPE: Record<string, string> = { linux: 'Linux', windows: 'Windows', database: 'Database', network: 'Network' };
+export const PROTOCOL: Record<string, string> = { ssh: 'SSH', rdp: 'RDP', postgres: 'PostgreSQL' };
+
+const ACTIONS: Record<string, string> = {
+  'system.setup': 'Set up Keyridian',
+  'login.ok': 'Signed in',
+  'login.failed': 'Failed sign-in',
+  logout: 'Signed out',
+  'request.created': 'Requested access',
+  'request.auto_approved': 'Got access without approval, as the policy allows',
+  'request.approved': 'Approved access',
+  'request.denied': 'Denied access',
+  'request.cancelled': 'Cancelled a request',
+  'request.revoked': 'Revoked access',
+  'request.finished': 'Handed access back',
+  'request.expired': 'Access or request ran out',
+  'session.started': 'Started a recorded session',
+  'session.ended': 'Session ended',
+  'session.failed': 'Session could not start',
+  'session.watched': 'Watched a live session',
+  'session.replayed': 'Replayed a recording',
+  'session.locked': 'Locked session input',
+  'session.unlocked': 'Unlocked session input',
+  'credential.added': 'Added an account to the vault',
+  'credential.changed': 'Changed an account',
+  'credential.removed': 'Removed an account',
+  'credential.rotated': 'Password rotated',
+  'credential.rotation_failed': 'Rotation failed',
+  'credential.revealed': 'Viewed a password',
+  'credential.tested': 'Tested a stored password',
+  'credential.retry_failed': 'Retried failed rotations',
+  'asset.onboarded': 'Onboarded an asset',
+  'asset.changed': 'Changed an asset',
+  'asset.removed': 'Removed an asset',
+  'asset.host_key_confirmed': 'Confirmed a host key',
+  'asset.host_key_changed': 'Host key changed',
+  'policy.added': 'Added a policy',
+  'policy.changed': 'Changed a policy',
+  'policy.removed': 'Removed a policy',
+  'user.added': 'Added a person',
+  'user.changed': 'Changed a person',
+  'user.reset': 'Reset a sign-in',
+  'user.password_changed': 'Changed their own password',
+  'user.mfa_enabled': 'Turned on two-step sign-in',
+  'role.added': 'Added a role',
+  'role.changed': 'Changed a role',
+  'role.removed': 'Removed a role',
+  'settings.changed': 'Changed settings',
+  'recordings.purged': 'Removed old recordings',
+  'audit.exported': 'Exported the audit log',
+};
+export const actionLabel = (action: string) => ACTIONS[action] ?? action;
+export const isBadAction = (action: string) => /failed|denied|host_key_changed/.test(action);

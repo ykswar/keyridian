@@ -115,10 +115,11 @@ export class Health {
         `SELECT (SELECT count(*) FROM users u JOIN roles r ON r.id = u.role_id WHERE u.active AND 'requests.approve' = ANY(r.permissions)) AS approvers,
                 (SELECT coalesce(max(approvals_required), 0) FROM policies) AS needed`,
       );
+      const people = row!.approvers === 1 ? '1 active person' : `${row!.approvers} active people`;
       // Nobody can approve their own request, so one approver more than the rule asks for is the safe number.
-      if (row!.approvers < row!.needed) return { status: 'down', detail: `A policy needs ${row!.needed} approvals but only ${row!.approvers} active people can approve.` };
-      if (row!.approvers === row!.needed && row!.needed) return { status: 'slow', detail: `Only ${row!.approvers} people can approve. A request made by one of them can get stuck.` };
-      return { status: 'ok', detail: `${row!.approvers} people can approve requests.` };
+      if (row!.approvers < row!.needed) return { status: 'down', detail: `A policy needs ${row!.needed} approvals but only ${people} can approve.` };
+      if (row!.approvers === row!.needed && row!.needed) return { status: 'slow', detail: `Only ${people} can approve. A request made by one of them can get stuck.` };
+      return { status: 'ok', detail: `${people} can approve requests.` };
     },
     'directory-users': async () => ({ status: 'off', detail: 'This version has no directory connection. People are added under Users & Roles.' }),
     'policies-credentials': async () => {

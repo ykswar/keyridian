@@ -35,7 +35,7 @@ export async function authRoutes(app: FastifyInstance, ctx: Context): Promise<vo
       await client.query('LOCK TABLE users IN EXCLUSIVE MODE');
       if ((await client.query('SELECT 1 FROM users LIMIT 1')).rowCount) throw conflict('Keyridian is already set up. Sign in instead.');
       const user = await client.query(
-        "INSERT INTO users (username, display_name, password_hash, role_id) VALUES ($1,$2,$3,(SELECT id FROM roles WHERE name = 'Administrator')) RETURNING id",
+        "INSERT INTO users (username, display_name, password_hash, last_login_at, role_id) VALUES ($1,$2,$3, now(), (SELECT id FROM roles WHERE name = 'Administrator')) RETURNING id",
         [body.username, body.name, hash],
       );
       await audit.logIn(client, { id: user.rows[0].id, name: body.name, ip: req.ip }, 'system.setup', body.username);

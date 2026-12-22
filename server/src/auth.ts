@@ -56,11 +56,11 @@ export class Logins {
     if (!token) return null;
     const hash = sha256(token);
     const row = await this.#db.one(
-      `UPDATE auth_sessions s SET last_seen_at = now() FROM users u JOIN roles r ON r.id = u.role_id
+      `UPDATE auth_sessions s SET last_seen_at = CASE WHEN $3 THEN s.last_seen_at ELSE now() END FROM users u JOIN roles r ON r.id = u.role_id
        WHERE s.token_hash = $1 AND u.id = s.user_id AND u.active
          AND s.last_seen_at > now() - make_interval(mins => $2) AND s.created_at > now() - interval '12 hours'
        RETURNING u.id, u.username, u.display_name, u.mfa_enabled, u.must_change_password, r.id AS role_id, r.name AS role_name, r.permissions`,
-      [hash, this.#settings.current.consoleIdleMinutes],
+      [hash, this.#settings.current.consoleIdleMinutes, req.headers['x-keyridian-background'] === '1'],
     );
     if (!row) return null;
     return {

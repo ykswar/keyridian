@@ -1,0 +1,10 @@
+{
+	default_sni {$KEYRIDIAN_HOST}
+	skip_install_trust
+}
+
+{$KEYRIDIAN_HOST} {
+	# "internal", an email address for Let's Encrypt, or "/certs/cert.pem /certs/key.pem".
+	tls {$KEYRIDIAN_TLS}
+	reverse_proxy app:8080
+}

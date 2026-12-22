@@ -1,0 +1,68 @@
+name: keyridian
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: keyridian
+      POSTGRES_PASSWORD: ${KEYRIDIAN_DB_PASSWORD:?run deploy/install.sh first}
+    volumes:
+      - db:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: pg_isready -U keyridian
+      interval: 5s
+      retries: 20
+
+  # Run one copy only. Live sessions and the scheduler live in this process.
+  app:
+    build: .
+    image: keyridian:local
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://keyridian:${KEYRIDIAN_DB_PASSWORD}@db:5432/keyridian
+      KEYRIDIAN_MASTER_KEY: ${KEYRIDIAN_MASTER_KEY:?run deploy/install.sh first}
+      KEYRIDIAN_SETUP_TOKEN: ${KEYRIDIAN_SETUP_TOKEN:?run deploy/install.sh first}
+      KEYRIDIAN_PUBLIC_URL: https://${KEYRIDIAN_HOST:?run deploy/install.sh first}
+      # Only Caddy can reach this port, and it sets the client address itself.
+      KEYRIDIAN_TRUST_PROXY: 'true'
+    volumes:
+      - data:/data
+    networks: [internal, default]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      app: { condition: service_healthy }
+    environment:
+      KEYRIDIAN_HOST: ${KEYRIDIAN_HOST}
+      KEYRIDIAN_TLS: ${KEYRIDIAN_TLS:-internal}
+    ports: ['80:80', '443:443']
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/certs:/certs:ro
+      - caddy:/data
+
+  # A throwaway SSH server to practise on: docker compose --profile demo up -d
+  demo-server:
+    profiles: [demo]
+    build: deploy/demo-server
+    restart: unless-stopped
+
+networks:
+  internal:
+    internal: true
+
+volumes:
+  db:
+  data:
+  caddy:

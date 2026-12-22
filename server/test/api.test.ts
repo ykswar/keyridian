@@ -83,6 +83,31 @@ test('nobody can give or take more than they have', async () => {
   assert.equal((await helpdesk.call('PUT', `/api/users/${boss.id}`, { name: 'x', roleId: administrator, active: false })).status, 403);
 });
 
+test('someone who manages only assets cannot send vault passwords to another server', async () => {
+  await admin.ok('POST', '/api/roles', { name: 'Asset clerk', permissions: ['assets.view', 'assets.manage'] });
+  const { client: clerk } = await addPerson(server, admin, 'clerk', 'Asset clerk');
+  const asset = { name: 'moved-host', type: 'linux', address: '127.0.0.1', port: 9, protocol: 'ssh' };
+  const { id } = await clerk.ok('POST', '/api/assets', asset);
+  await clerk.ok('PUT', `/api/assets/${id}`, { ...asset, port: 10 });
+  const policyId = (await admin.ok('GET', '/api/policies'))[0].id;
+  await admin.ok('POST', '/api/credentials', { assetId: id, username: 'root', kind: 'password', secret: 'x', policyId });
+  await clerk.ok('PUT', `/api/assets/${id}`, { ...asset, port: 10, notes: 'rack 4' });
+  assert.equal((await clerk.call('PUT', `/api/assets/${id}`, { ...asset, port: 11 })).status, 403);
+});
+
+test('background refreshes do not keep an unattended console signed in', async () => {
+  const { client, id } = await addPerson(server, admin, 'idle', 'User');
+  const age = () => server.ctx.db.pool.query("UPDATE auth_sessions SET last_seen_at = now() - interval '20 minutes' WHERE user_id = $1", [id]);
+  const seen = async () => (await server.ctx.db.one("SELECT last_seen_at < now() - interval '10 minutes' AS old FROM auth_sessions WHERE user_id = $1", [id]))?.old;
+  await age();
+  assert.equal((await client.call('GET', '/api/requests', undefined, { 'x-keyridian-background': '1' })).status, 200);
+  assert.equal(await seen(), true);
+  await client.ok('GET', '/api/requests');
+  assert.equal(await seen(), false);
+  await server.ctx.db.pool.query("UPDATE auth_sessions SET last_seen_at = now() - interval '31 minutes' WHERE user_id = $1", [id]);
+  assert.equal((await client.call('GET', '/api/requests')).status, 401);
+});
+
 test('the last administrator stays', async () => {
   const solo = await startServer();
   try {

@@ -77,7 +77,7 @@ export async function buildApp(config: Config): Promise<{ app: FastifyInstance; 
   });
 
   await app.register(cookie);
-  await app.register(rateLimit, { max: 600, timeWindow: '1 minute' });
+  await app.register(rateLimit, { max: 3000, timeWindow: '1 minute' });
   await app.register(websocket, { options: { maxPayload: 256 * 1024 } });
   guard(app, logins, settings, config);
 

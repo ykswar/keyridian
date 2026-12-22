@@ -114,12 +114,14 @@ export class Rotator {
     return this.#probe(row, this.#open(row, row.secret));
   }
 
-  async #change(row: Row, current: string, next: string): Promise<void> {
+  /** Calls `onSend` right before the new password goes out. An error before that means nothing changed on the target. */
+  async #change(row: Row, current: string, next: string, onSend: () => void): Promise<void> {
     if (row.protocol === 'postgres') {
       const client = this.#pgClient(row, current);
       client.on('error', () => {});
       try {
         await client.connect();
+        onSend();
         await client.query(`ALTER ROLE ${pg.escapeIdentifier(row.username)} PASSWORD ${pg.escapeLiteral(scramVerifier(next))}`);
       } finally {
         await client.end().catch(() => {});
@@ -138,6 +140,7 @@ export class Rotator {
     const client = await connect(row, login);
     client.on('error', () => {});
     try {
+      onSend();
       const line = `${row.username}:${next}\n`;
       if (login.username === 'root') {
         await expectSuccess(exec(client, 'chpasswd', { input: line }));
@@ -218,10 +221,15 @@ export class Rotator {
     await this.#db.pool.query('UPDATE credentials SET pending_secret = $2 WHERE id = $1', [row.id, box]);
 
     let problem = '';
+    let sent = false;
     try {
-      await this.#change(row, current, next);
+      await this.#change(row, current, next, () => (sent = true));
     } catch (error) {
       problem = messageOf(error);
+    }
+    if (!sent) {
+      await this.#fail(row, 'failed', problem, actor);
+      return { ok: false, error: problem };
     }
     const check = await this.#probe(row, next);
     if (check.state === 'ok') {
@@ -260,7 +268,7 @@ async function expectSuccess(run: ReturnType<typeof exec>): Promise<void> {
 async function changeOwnPassword(client: Awaited<ReturnType<typeof connect>>, current: string, next: string): Promise<void> {
   let step = 0;
   const prompts: [RegExp, string][] = [
-    [/current[^\n]*password:\s*$/i, current],
+    [/(current|old)[^\n]*password:\s*$/i, current],
     [/new[^\n]*password:\s*$/i, next],
     [/(retype|re-enter|again|repeat|confirm)[^\n]*:\s*$/i, next],
   ];
