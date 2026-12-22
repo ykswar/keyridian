@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useApi } from '../api.ts';
 import { Logo } from '../brand.tsx';
 import { timeLeft } from '../format.ts';
+import { OwnDesktop } from '../session-view.tsx';
 import { OwnTerminal } from '../terminal.tsx';
 
 /** One session, in its own tab. */
@@ -11,6 +12,7 @@ export function Session() {
   const { data } = useApi<any[]>('/requests', 30_000);
   const request = data?.find((r) => r.id === requestId);
   const [state, setState] = useState<{ ended?: string; locked?: boolean; lockedBy?: string; id?: string }>({});
+  const update = (s: typeof state) => setState((old) => ({ ...old, ...s }));
   const live = !!state.id && !state.ended;
 
   useEffect(() => {
@@ -34,9 +36,11 @@ export function Session() {
         <span className="key small"><span className={`dot ${live ? '' : 'off'}`} />{state.ended ? 'Ended' : !live ? 'Connecting' : state.locked ? 'Recording, input locked' : 'Recording'}</span>
       </div>
       {state.locked && live && <div className="notice warn">{state.lockedBy ? `The command rule "${state.lockedBy}" suspended this session. Someone who controls sessions has to unlock it in Records.` : 'An administrator locked your input.'} You can still see the session.</div>}
-      {state.ended && <div className="notice bad" role="alert">{state.ended}. You can close this tab.</div>}
-      <OwnTerminal requestId={requestId} onState={(s) => setState((old) => ({ ...old, ...s }))} />
-      <p className="tiny muted">Everything shown here and every command you type is recorded. Closing this tab ends the session.</p>
+      {state.ended && <div className="notice bad" role="alert">{state.ended.replace(/\.$/, '')}. You can close this tab.</div>}
+      {!data ? <p className="muted">Loading…</p> : request?.protocol === 'rdp'
+        ? <Suspense><OwnDesktop requestId={requestId} onState={update} /></Suspense>
+        : <OwnTerminal requestId={requestId} onState={update} />}
+      <p className="tiny muted">{request?.protocol === 'rdp' ? 'The whole screen is recorded.' : 'Everything shown here and every command you type is recorded.'} Closing this tab ends the session.</p>
     </main>
   );
 }

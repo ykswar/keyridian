@@ -4,12 +4,14 @@ import { connect as tcpConnect } from 'node:net';
 import { join } from 'node:path';
 import { SYSTEM } from './audit.ts';
 import type { Audit } from './audit.ts';
+import type { Config } from './config.ts';
 import type { Vault } from './crypto.ts';
 import type { Db } from './db.ts';
 import { messageOf } from './errors.ts';
 import type { RecordingStore } from './recorder.ts';
 import { ROTATABLE } from './rotation.ts';
-import { fingerprint, scanHostKey } from './ssh.ts';
+import { pingGuacd, scanRdp } from './desktop.ts';
+import { fingerprintFor, scanHostKey } from './ssh.ts';
 
 export type Status = 'ok' | 'slow' | 'down' | 'off';
 interface Result {
@@ -24,7 +26,7 @@ export const LINKS = {
   'policies-credentials': { from: 'Policies', to: 'Credentials', job: 'Sends the rotation schedule to the vault.' },
   'credentials-assets': { from: 'Credentials', to: 'Assets', job: 'Changes passwords on servers and databases.' },
   'credentials-records': { from: 'Credentials', to: 'Records', job: 'Hands the password to a session without showing it.' },
-  'records-assets': { from: 'Records', to: 'Assets', job: 'Opens SSH sessions.' },
+  'records-assets': { from: 'Records', to: 'Assets', job: 'Opens SSH and RDP sessions.' },
   'records-storage': { from: 'Records', to: 'Storage', job: 'Saves session recordings.' },
   'records-reporting': { from: 'Records', to: 'Reporting', job: 'Sends session events to reports and the audit log.' },
 } as const;
@@ -49,11 +51,13 @@ export class Health {
   #vault: Vault;
   #audit: Audit;
   #store: RecordingStore;
+  #guacd: Config['guacd'];
   #run: Promise<void> | null = null;
   lastSchedulerTick = Date.now();
   lastRunAt = 0;
 
-  constructor(db: Db, vault: Vault, audit: Audit, store: RecordingStore) {
+  constructor(db: Db, vault: Vault, audit: Audit, store: RecordingStore, guacd: Config['guacd']) {
+    this.#guacd = guacd;
     this.#db = db;
     this.#vault = vault;
     this.#audit = audit;
@@ -81,13 +85,14 @@ export class Health {
     try {
       let seen: string | null = null;
       if (asset.protocol === 'ssh') seen = await scanHostKey(asset.address, asset.port);
+      else if (asset.protocol === 'rdp') seen = (await scanRdp(asset.address, asset.port)).certificate;
       else await tcpPing(asset.address, asset.port);
       await this.#db.pool.query(
         "UPDATE assets SET reach_state = 'reachable', reach_error = '', reach_ms = $2, reach_checked_at = now(), seen_host_key = $3 WHERE id = $1",
         [id, Math.round(performance.now() - started), seen],
       );
       if (seen && asset.host_key && seen !== asset.host_key && seen !== asset.seen_host_key) {
-        await this.#audit.log(SYSTEM, 'asset.host_key_changed', asset.name, { confirmed: fingerprint(asset.host_key), seen: fingerprint(seen) });
+        await this.#audit.log(SYSTEM, 'asset.host_key_changed', asset.name, { confirmed: fingerprintFor(asset.protocol, asset.host_key), seen: fingerprintFor(asset.protocol, seen) });
       }
     } catch (error) {
       await this.#db.pool.query("UPDATE assets SET reach_state = 'unreachable', reach_error = $2, reach_ms = NULL, reach_checked_at = now() WHERE id = $1", [
@@ -143,10 +148,16 @@ export class Health {
       return { status: 'ok', detail: 'The vault opened a test secret.' };
     },
     'records-assets': async () => {
+      if (await this.#db.one("SELECT 1 FROM assets WHERE protocol = 'rdp' LIMIT 1")) {
+        if (!this.#guacd) return { status: 'down', detail: 'There are RDP assets, but the desktop gateway (guacd) is not set up.' };
+        await pingGuacd(this.#guacd).catch(() => {
+          throw new Error('The desktop gateway (guacd) does not answer, so RDP sessions cannot open.');
+        });
+      }
       const total = (await this.#db.one<{ n: number }>('SELECT count(*) AS n FROM assets'))!.n;
       const bad = await this.#db.rows<{ name: string }>("SELECT name FROM assets WHERE reach_state = 'unreachable' ORDER BY name");
       const keys = await this.#db.rows<{ name: string }>('SELECT name FROM assets WHERE host_key IS NOT NULL AND seen_host_key <> host_key ORDER BY name');
-      if (keys.length) return { status: 'down', detail: `The host key changed on: ${names(keys)}. Sessions to them are blocked.` };
+      if (keys.length) return { status: 'down', detail: `The host key or certificate changed on: ${names(keys)}. Sessions to them are blocked.` };
       if (bad.length) return { status: 'down', detail: `${bad.length} of ${total} assets do not answer: ${names(bad)}.` };
       return { status: 'ok', detail: total ? `All ${total} assets answer.` : 'No assets onboarded yet.' };
     },

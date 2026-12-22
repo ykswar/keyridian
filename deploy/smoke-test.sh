@@ -22,5 +22,7 @@ add manager Manager-demo-1 true >/dev/null
 echo "manager changes it again:"
 call POST "/credentials/$account/rotate" | tee /dev/stderr | jq -e .ok >/dev/null
 call POST /health/run | jq -r '.[] | "\(.id): \(.status) \(.detail)"'
+docker compose exec -T app node -e "require('net').connect(4822, 'guacd').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"
+echo "The desktop gateway answers."
 curl -fsSk https://localhost/ | grep -q '<div id="root">'
 echo "Smoke test passed."

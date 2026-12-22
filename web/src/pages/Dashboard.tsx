@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, useApi } from '../api.ts';
 import { actionLabel, clock, isBadAction, minutes, plural, timeLeft, TYPE } from '../format.ts';
-import { WatchTerminal } from '../terminal.tsx';
+import { Watch } from '../session-view.tsx';
 import { Empty, Figures, PageHead, Problem, useAction, useMe } from '../ui.tsx';
 
 function Search() {
@@ -51,11 +51,11 @@ function LiveSessions() {
             <div className="row between" style={{ padding: '12px 16px' }}>
               <div>
                 <div className="strong">{current.person} on {current.asset}</div>
-                <div className="small muted">SSH as {current.account}, started {clock(current.started_at)}</div>
+                <div className="small muted">{current.kind === 'desktop' ? 'RDP' : 'SSH'} as {current.account}, started {clock(current.started_at)}</div>
               </div>
               <span className="key small"><span className="dot" />{current.live.lockedBy ? 'Suspended by a rule' : current.live.locked ? 'Recording, input locked' : 'Recording'}</span>
             </div>
-            {watchable && <WatchTerminal key={current.id} sessionId={current.id} onEnd={reload} />}
+            {watchable && <Watch key={current.id} session={current} onEnd={reload} />}
             <div className="row" style={{ padding: '12px 16px' }}>
               <span className="small soft" style={{ flex: '1 1 180px' }}>Access ends at {clock(current.live.expiresAt)}, {timeLeft(current.live.expiresAt)}</span>
               {me.can('records.control') && (
@@ -74,7 +74,7 @@ function LiveSessions() {
               <button key={s.id} className="session-card" aria-pressed={s.id === current.id} onClick={() => setPicked(s.id)}>
                 <span className="strong">{s.asset}</span>
                 <span className="small soft">{s.person}</span>
-                <span className="tiny muted">SSH, {timeLeft(s.live.expiresAt)}</span>
+                <span className="tiny muted">{s.kind === 'desktop' ? 'RDP' : 'SSH'}, {timeLeft(s.live.expiresAt)}</span>
               </button>
             ))}
           </div>

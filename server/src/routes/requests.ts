@@ -49,7 +49,7 @@ export async function requestRoutes(app: FastifyInstance, ctx: Context): Promise
       if (body.minutes > target.max_minutes) throw badRequest(`The ${target.name} policy allows at most ${target.max_minutes} minutes.`);
       if (target.ticket_required && !body.ticket) throw badRequest(`The ${target.name} policy needs a ticket number.`);
       if (body.mode === 'reveal' && !target.allow_reveal) throw badRequest(`The ${target.name} policy does not allow showing the password.`);
-      if (body.mode === 'session' && target.protocol !== 'ssh') throw badRequest('This version opens SSH sessions only.');
+      if (body.mode === 'session' && !['ssh', 'rdp'].includes(target.protocol)) throw badRequest('Sessions open on SSH and RDP assets only.');
       const auto = target.approvals_required === 0;
       const row = (
         await client.query(

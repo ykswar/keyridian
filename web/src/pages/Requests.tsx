@@ -13,7 +13,7 @@ function NewRequest({ onClose, onDone }: { onClose: () => void; onDone: (status:
   const [filter, setFilter] = useState('');
   const list = useMemo(() => (options ?? []).filter((o) => `${o.account} ${o.asset}`.toLowerCase().includes(filter.trim().toLowerCase())), [options, filter]);
   const picked = options?.find((o) => o.id === form.credentialId);
-  const modes: [string, string][] = picked ? [...(picked.protocol === 'ssh' ? [['session', 'Recorded SSH session'] as [string, string]] : []), ...(picked.allow_reveal ? [['reveal', picked.kind === 'ssh_key' ? 'See the private key' : 'See the password'] as [string, string]] : [])] : [];
+  const modes: [string, string][] = picked ? [...(['ssh', 'rdp'].includes(picked.protocol) ? [['session', picked.protocol === 'rdp' ? 'Recorded desktop session' : 'Recorded SSH session'] as [string, string]] : []), ...(picked.allow_reveal ? [['reveal', picked.kind === 'ssh_key' ? 'See the private key' : 'See the password'] as [string, string]] : [])] : [];
   const mode = modes.some(([id]) => id === form.mode) ? form.mode : (modes[0]?.[0] ?? '');
   const times = [15, 30, 60, 120, 240, 480, 1440].filter((m) => picked && m <= picked.max_minutes);
   if (picked && !times.includes(picked.max_minutes)) times.push(picked.max_minutes);
@@ -32,7 +32,7 @@ function NewRequest({ onClose, onDone }: { onClose: () => void; onDone: (status:
           {list.map((o) => <option key={o.id} value={o.id}>{o.account} on {o.asset}</option>)}
         </select>
       </Field>
-      {picked && !modes.length && <div className="notice warn">This version opens SSH sessions only, and the {picked.policy} policy does not allow showing the password.</div>}
+      {picked && !modes.length && <div className="notice warn">Sessions open on SSH and RDP assets only, and the {picked.policy} policy does not allow showing the password.</div>}
       {picked && modes.length > 0 && (
         <>
           <div className="notice">{picked.policy} policy: {picked.approvals_required ? `${plural(picked.approvals_required, 'approval')} needed` : 'no approval needed'}, at most {minutes(picked.max_minutes)}.</div>
@@ -102,7 +102,7 @@ export function Requests() {
                 {shown.map((r) => (
                   <tr key={r.id}>
                     <td className="name">{r.requester}</td>
-                    <td>{r.account} on {r.asset}<div className="muted tiny">{r.mode === 'reveal' ? 'See the password' : 'SSH session'}, {minutes(r.minutes)}</div></td>
+                    <td>{r.account} on {r.asset}<div className="muted tiny">{r.mode === 'reveal' ? 'See the password' : r.protocol === 'rdp' ? 'Desktop session' : 'SSH session'}, {minutes(r.minutes)}</div></td>
                     <td style={{ maxWidth: 280 }}>{r.reason}{r.ticket && <div className="muted tiny">{r.ticket}</div>}</td>
                     <td className="nowrap">{when(r.created_at)}</td>
                     <td>

@@ -42,7 +42,7 @@ function AssetForm({ asset, enclaves, archetypes, onClose, onDone }: { asset?: a
         <Field label="Address"><input className="input" required placeholder="10.10.3.44" value={form.address} onChange={(e) => set({ address: e.target.value })} /></Field>
         <Field label="Port"><input className="input" required type="number" min={1} max={65535} value={form.port} onChange={(e) => set({ port: Number(e.target.value) })} /></Field>
       </div>
-      {archetype?.protocol === 'rdp' && <div className="notice warn">This version watches whether RDP servers answer and stores their passwords. It cannot open RDP sessions or rotate Windows passwords yet.</div>}
+      {archetype?.protocol === 'rdp' && <div className="notice warn">The server needs Network Level Authentication or TLS. Windows passwords do not rotate by themselves yet. For a domain account, use DOMAIN\\name as the username.</div>}
       {archetype?.protocol === 'postgres' && (
         <Field label="Encryption to the database">
           <select className="input" value={form.tlsMode} onChange={(e) => set({ tlsMode: e.target.value })}>
@@ -53,19 +53,22 @@ function AssetForm({ asset, enclaves, archetypes, onClose, onDone }: { asset?: a
         </Field>
       )}
       <Field label="Notes"><input className="input" value={form.notes} onChange={(e) => set({ notes: e.target.value })} /></Field>
-      {asset && <p className="small muted">Changing the address, port or protocol clears the confirmed host key.</p>}
+      {asset && <p className="small muted">Changing the address, port or protocol clears the confirmed host key or certificate.</p>}
     </FormDialog>
   );
 }
 
+const keyName = (asset: any) => (asset.protocol === 'rdp' ? 'certificate' : 'host key');
+
 function HostKey({ asset, onClose, onDone }: { asset: any; onClose: () => void; onDone: () => void }) {
+  const rdp = asset.protocol === 'rdp';
   const { busy, error, run } = useAction();
   return (
-    <Dialog title={`Host key of ${asset.name}`} onClose={onClose}>
-      {asset.hostKeyState === 'changed' && <div className="notice bad">The server now shows another key than the one that was confirmed. This happens after a reinstall, and also when someone sits between Keyridian and the server. Sessions and rotation stay blocked until you confirm it.</div>}
-      {asset.hostKey && <div className="small">Confirmed key<div className="mono">{asset.hostKey}</div></div>}
-      <div className="small">Key the server shows now<div className="mono">{asset.seenHostKey}</div></div>
-      <p className="soft small">Compare it with the output of this command on the server itself:<br /><code className="mono">for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done</code></p>
+    <Dialog title={`${rdp ? 'Certificate' : 'Host key'} of ${asset.name}`} onClose={onClose}>
+      {asset.hostKeyState === 'changed' && <div className="notice bad">The server now shows another {keyName(asset)} than the one that was confirmed. This happens after a reinstall{rdp && ', when Windows renews its certificate (about every six months)'}, and also when someone sits between Keyridian and the server. Sessions and rotation stay blocked until you confirm it.</div>}
+      {asset.hostKey && <div className="small">Confirmed {keyName(asset)}<div className="mono">{asset.hostKey}</div></div>}
+      <div className="small">{rdp ? 'Certificate' : 'Key'} the server shows now<div className="mono">{asset.seenHostKey}</div></div>
+      <p className="soft small">Compare it with the output of this {rdp ? 'PowerShell command, run as administrator' : 'command'} on the server itself:<br /><code className="mono">{rdp ? "Get-ChildItem 'Cert:\\LocalMachine\\Remote Desktop' | % { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($_.RawData)) -replace '-',':' }" : 'for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done'}</code></p>
       <Problem>{error}</Problem>
       <div className="row"><button className="btn primary" disabled={busy} onClick={async () => { if (await run(() => api('POST', `/assets/${asset.id}/confirm-host-key`, { fingerprint: asset.seenHostKey }))) onDone(); }}>It matches, confirm</button></div>
     </Dialog>
@@ -174,7 +177,7 @@ export function Assets() {
           { value: all.length, label: 'assets onboarded' },
           { value: all.reduce((n, a) => n + a.accounts, 0), label: 'accounts on them' },
           { value: all.filter((a) => a.reach_state === 'unreachable').length, label: 'unreachable', tone: all.some((a) => a.reach_state === 'unreachable') ? 'bad' : '' },
-          { value: all.filter((a) => ['confirm', 'changed'].includes(a.hostKeyState)).length, label: 'host keys to confirm', tone: all.some((a) => a.hostKeyState === 'changed') ? 'bad' : '' },
+          { value: all.filter((a) => ['confirm', 'changed'].includes(a.hostKeyState)).length, label: 'server keys to confirm', tone: all.some((a) => a.hostKeyState === 'changed') ? 'bad' : '' },
         ]} />
         <Problem>{error || action.error}</Problem>
         <section className="card col">
@@ -201,8 +204,8 @@ export function Assets() {
                       <span className={a.reach_state === 'unreachable' ? 'bad' : ''} title={a.reach_error}>{a.reach_state === 'reachable' ? 'Reachable' : a.reach_state === 'unreachable' ? 'Unreachable' : 'Checking'}</span>
                       {['confirm', 'changed'].includes(a.hostKeyState) && (
                         <div>{manage
-                          ? <button className={`link small ${a.hostKeyState === 'changed' ? 'danger' : ''}`} style={{ padding: 0 }} onClick={() => setDialog({ kind: 'key', asset: a })}>{a.hostKeyState === 'changed' ? 'Host key changed' : 'Confirm host key'}</button>
-                          : <span className="warn small">{a.hostKeyState === 'changed' ? 'Host key changed' : 'Host key not confirmed'}</span>}</div>
+                          ? <button className={`link small ${a.hostKeyState === 'changed' ? 'danger' : ''}`} style={{ padding: 0 }} onClick={() => setDialog({ kind: 'key', asset: a })}>{a.hostKeyState === 'changed' ? `${keyName(a) === 'certificate' ? 'Certificate' : 'Host key'} changed` : `Confirm ${keyName(a)}`}</button>
+                          : <span className="warn small">{`${keyName(a) === 'certificate' ? 'Certificate' : 'Host key'} ${a.hostKeyState === 'changed' ? 'changed' : 'not confirmed'}`}</span>}</div>
                       )}
                     </td>
                     <td className="actions">

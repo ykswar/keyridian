@@ -1,12 +1,15 @@
 import { StringDecoder } from 'node:string_decoder';
 import type { FastifyBaseLogger } from 'fastify';
 import type { WebSocket } from 'ws';
-import type { Client, ClientChannel } from 'ssh2';
+import type { Client } from 'ssh2';
 import type { Actor, Audit } from './audit.ts';
 import { CommandReader, HIDDEN, RUNS_LINE } from './commands.ts';
 import type { CommandRule, CommandRules, Scope } from './commands.ts';
+import type { Config } from './config.ts';
 import type { Vault } from './crypto.ts';
 import type { Db, Queryable } from './db.ts';
+import { clampScreen, filterInput, joinDesktop, openDesktop } from './desktop.ts';
+import type { Desktop, Screen } from './desktop.ts';
 import { conflict, forbidden, HttpError, messageOf, notFound } from './errors.ts';
 import type { Recorder, RecordingStore } from './recorder.ts';
 import { secretContext } from './rotation.ts';
@@ -19,8 +22,20 @@ const MAX_WAITING_INPUT = 1024 * 1024;
 
 export const recordingKeyContext = (sessionId: string) => `recording-key:${sessionId}`;
 
+/** The connection to the server, whichever protocol it speaks. */
+interface Link {
+  write(text: string): void;
+  resize(cols: number, rows: number): void;
+  pause(): void;
+  resume(): void;
+  close(): void;
+}
+
 interface Live {
   id: string;
+  link: Link;
+  /** Name of the connection at guacd. Null for a terminal. */
+  desktop: string | null;
   requestId: string;
   userId: string;
   credentialId: string;
@@ -34,15 +49,14 @@ interface Live {
   /** Name of the command rule that suspended the session, if one did. */
   lockedBy: string;
   scope: Scope;
-  reader: CommandReader;
+  /** Null for a desktop, where nobody types command lines that Keyridian could read. */
+  reader: CommandReader | null;
   /** Input is handled one message at a time, because a line is checked before it runs. */
   input: Promise<void>;
   waitingInput: number;
   cols: number;
   rows: number;
   backlog: string;
-  ssh: Client;
-  channel: ClientChannel;
   recorder: Recorder;
   owner: WebSocket;
   /** Each watcher with the console login it belongs to. */
@@ -54,7 +68,8 @@ const send = (socket: WebSocket, message: object) => {
   if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
 };
 
-export const clampSize = (cols: unknown, rows: unknown) => ({
+export const clampSize = (cols: unknown, rows: unknown, width?: unknown, height?: unknown) => ({
+  ...clampScreen(width, height),
   cols: Math.min(500, Math.max(20, Math.trunc(Number(cols)) || 80)),
   rows: Math.min(200, Math.max(5, Math.trunc(Number(rows)) || 24)),
 });
@@ -70,8 +85,9 @@ export class Gateway {
   #settings: SettingsStore;
   #log: FastifyBaseLogger;
   #rules: CommandRules;
+  #guacd: Config['guacd'];
 
-  constructor(deps: { rules: CommandRules; db: Db; vault: Vault; audit: Audit; store: RecordingStore; settings: SettingsStore; log: FastifyBaseLogger }) {
+  constructor(deps: { rules: CommandRules; guacd: Config['guacd']; db: Db; vault: Vault; audit: Audit; store: RecordingStore; settings: SettingsStore; log: FastifyBaseLogger }) {
     this.#db = deps.db;
     this.#vault = deps.vault;
     this.#audit = deps.audit;
@@ -79,6 +95,7 @@ export class Gateway {
     this.#settings = deps.settings;
     this.#log = deps.log;
     this.#rules = deps.rules;
+    this.#guacd = deps.guacd;
   }
 
   state(id: string): { locked: boolean; lockedBy: string; expiresAt: Date } | null {
@@ -97,31 +114,49 @@ export class Gateway {
     return grant;
   }
 
-  async open(owner: WebSocket, requestId: string, user: Actor & { id: string; loginHash: string }, size: { cols: number; rows: number }): Promise<void> {
+  async open(owner: WebSocket, requestId: string, user: Actor & { id: string; loginHash: string }, size: { cols: number; rows: number } & Screen): Promise<void> {
     const grant = await this.#grant(requestId, user.id);
-    if (grant.protocol !== 'ssh') throw conflict('This version opens SSH sessions only.');
+    if (!['ssh', 'rdp'].includes(grant.protocol)) throw conflict('Sessions open on SSH and RDP assets only.');
+    const guacd = this.#guacd;
+    if (grant.protocol === 'rdp' && !guacd) throw conflict('The desktop gateway (guacd) is not set up on this Keyridian server.');
     if (this.#opening.has(requestId) || [...this.#live.values()].some((l) => l.requestId === requestId)) {
       throw conflict('A session for this request is already open.');
     }
     this.#opening.add(requestId);
-    let ssh: Client | undefined;
+    let link: Link | undefined;
+    // What the server sends, or that it left, before the session is ready to take it.
+    const early: string[] = [];
+    let gone = '';
+    let onOutput = (text: string): void => void early.push(text);
+    let onGone = (reason: string): void => void (gone = reason);
     let recorder: Recorder | undefined;
     let id: string | undefined;
     const label = `${grant.username} on ${grant.asset_name}`;
     const actor: Actor = { id: user.id, name: user.name, ip: user.ip };
     try {
       const secret = this.#vault.decrypt(grant.secret, secretContext(grant.credential_id)).toString();
-      ssh = await connect(grant, { username: grant.username, kind: grant.kind, secret });
-      ssh.on('error', (error) => this.#log.warn({ err: error, session: id }, 'ssh error'));
-      const channel = await shell(ssh, size);
+      let desktop: Desktop | null = null;
+      if (grant.protocol === 'rdp') {
+        desktop = await openDesktop(guacd!, grant, { username: grant.username, secret }, size, { onData: (text) => onOutput(text), onClose: (reason) => onGone(reason) });
+        link = { ...desktop, resize: () => {} };
+      } else {
+        const ssh = await connect(grant, { username: grant.username, kind: grant.kind, secret });
+        ssh.on('error', (error) => this.#log.warn({ err: error, session: id }, 'ssh error'));
+        try {
+          link = await this.#terminal(ssh, size, (text) => onOutput(text), (reason) => onGone(reason));
+        } catch (error) {
+          ssh.end();
+          throw error;
+        }
+      }
 
       // Access may have been revoked while the server was answering.
       await this.#grant(requestId, user.id);
       if (owner.readyState !== owner.OPEN) throw new Error('The browser went away.');
 
       const session = await this.#db.one<{ id: string }>(
-        'INSERT INTO sessions (request_id, credential_id, user_id, client_ip) VALUES ($1,$2,$3,$4) RETURNING id',
-        [requestId, grant.credential_id, user.id, user.ip],
+        'INSERT INTO sessions (request_id, credential_id, user_id, client_ip, kind) VALUES ($1,$2,$3,$4,$5) RETURNING id',
+        [requestId, grant.credential_id, user.id, user.ip, desktop ? 'desktop' : 'terminal'],
       );
       id = session!.id;
       recorder = await this.#store.start(id, (error) => {
@@ -136,7 +171,10 @@ export class Gateway {
       });
 
       const live: Live = {
-        id, requestId, label, actor, ssh, channel, recorder, owner, ...size,
+        id, requestId, label, actor, link, recorder, owner,
+        desktop: desktop?.id ?? null,
+        cols: size.cols,
+        rows: size.rows,
         userId: user.id,
         credentialId: grant.credential_id,
         loginHash: user.loginHash,
@@ -145,7 +183,7 @@ export class Gateway {
         locked: false,
         lockedBy: '',
         scope: { type: grant.type, enclaveId: grant.enclave_id, archetypeId: grant.archetype_id },
-        reader: new CommandReader(size.cols, size.rows),
+        reader: desktop ? null : new CommandReader(size.cols, size.rows),
         input: Promise.resolve(),
         waitingInput: 0,
         backlog: '',
@@ -153,9 +191,12 @@ export class Gateway {
         ending: null,
       };
       this.#live.set(id, live);
-      this.#wire(live);
+      onOutput = this.#wire(live);
+      onGone = (reason) => void this.end(live.id, reason);
+      for (const text of early.splice(0)) onOutput(text);
+      if (gone) onGone(gone);
     } catch (error) {
-      ssh?.end();
+      link?.close();
       if (id && !this.#live.has(id)) {
         await recorder?.stop().catch(() => {});
         await this.#db.pool.query("UPDATE sessions SET ended_at = now(), end_reason = 'Could not start', recording_state = 'partial' WHERE id = $1", [id]);
@@ -167,12 +208,35 @@ export class Gateway {
     }
   }
 
+  async #terminal(ssh: Client, size: { cols: number; rows: number }, onOutput: (text: string) => void, onGone: (reason: string) => void): Promise<Link> {
+    const channel = await shell(ssh, size);
+    for (const stream of [channel, channel.stderr]) {
+      const decoder = new StringDecoder('utf8');
+      stream.on('data', (chunk: Buffer) => onOutput(decoder.write(chunk)));
+    }
+    channel.on('error', (error: Error) => this.#log.warn({ err: error }, 'channel error'));
+    channel.on('close', () => onGone('The server closed the session'));
+    return {
+      write: (text) => channel.write(text),
+      resize: (cols, rows) => channel.setWindow(rows, cols, 0, 0),
+      pause: () => channel.pause(),
+      resume: () => channel.resume(),
+      close: () => {
+        channel.close();
+        ssh.end();
+        setTimeout(() => ssh.destroy(), 2000).unref();
+      },
+    };
+  }
+
   /** Shows text to everyone who looks at the session, and records it. */
   #show(live: Live, text: string): void {
     live.recorder.add('o', text);
+    send(live.owner, { t: 'o', d: text });
+    // People who watch a desktop have their own connection to it.
+    if (!live.reader) return;
     live.reader.output(text);
     live.backlog = (live.backlog + text).slice(-BACKLOG_CHARS);
-    send(live.owner, { t: 'o', d: text });
     for (const watcher of live.watchers.keys()) {
       // A watcher that cannot keep up is dropped so that it never slows the session down.
       if (watcher.bufferedAmount > HIGH_WATER * 4) watcher.close(1013, 'Too slow');
@@ -181,23 +245,23 @@ export class Gateway {
   }
 
   /** Passes keys on to the server. A line only runs after it was checked against the command rules and logged. */
-  async #type(live: Live, text: string): Promise<void> {
+  async #type(live: Live, reader: CommandReader, text: string): Promise<void> {
     const usable = () => !live.ending && !live.locked && live.expiresAt.getTime() > Date.now();
     for (let rest = text; rest && usable(); ) {
       const at = rest.search(RUNS_LINE);
       const keys = at < 0 ? rest : rest.slice(0, at);
       if (keys) {
-        await live.reader.keys(keys);
-        live.channel.write(keys);
+        await reader.keys(keys);
+        live.link.write(keys);
       }
       if (at < 0) return;
-      const { command, readings } = await live.reader.submit(rest[at]);
-      if (!usable()) return live.reader.held();
+      const { command, readings } = await reader.submit(rest[at]);
+      if (!usable()) return reader.held();
       const rule = readings.length ? this.#rules.find(readings, live.scope) : null;
-      if (rule) return this.#enforce(live, rule, command ?? HIDDEN);
+      if (rule) return this.#enforce(live, reader, rule, command ?? HIDDEN);
       if (command) await this.#logCommand(this.#db.pool, live, command, 'run', '');
-      if (!usable()) return live.reader.held();
-      live.channel.write(rest[at]);
+      if (!usable()) return reader.held();
+      live.link.write(rest[at]);
       rest = rest.slice(at + 1);
     }
   }
@@ -209,15 +273,15 @@ export class Gateway {
     ]);
   }
 
-  async #enforce(live: Live, rule: CommandRule, command: string): Promise<void> {
+  async #enforce(live: Live, reader: CommandReader, rule: CommandRule, command: string): Promise<void> {
     const did = { block: 'Command blocked', suspend: 'Session suspended', terminate: 'Session ended' }[rule.action];
     if (rule.action === 'suspend') {
       live.locked = true;
       live.lockedBy = rule.name;
     }
     // Ctrl-C drops the line, so that it cannot run later.
-    if (rule.action !== 'terminate') live.channel.write('\x03');
-    live.reader.held();
+    if (rule.action !== 'terminate') live.link.write('\x03');
+    reader.held();
     this.#show(live, `\r\n\x1b[1;31m[Keyridian] ${did} by the rule "${rule.name}".${rule.note ? ` ${rule.note}` : ''}\x1b[0m\r\n`);
     // Cut the session first, and log after: a slow database must not keep it open.
     const ended = rule.action === 'terminate' ? this.end(live.id, `Ended by the command rule "${rule.name}"`) : undefined;
@@ -233,29 +297,29 @@ export class Gateway {
     for (const socket of [live.owner, ...live.watchers.keys()]) send(socket, { t: 'lock', v: live.locked, by: live.lockedBy });
   }
 
-  #wire(live: Live): void {
-    const { channel, owner, recorder } = live;
-    recorder.add('r', `${live.cols}x${live.rows}`);
+  /** Connects the browser, and returns what to do with output from the server. */
+  #wire(live: Live): (text: string) => void {
+    const { link, owner, recorder, reader } = live;
+    if (reader) recorder.add('r', `${live.cols}x${live.rows}`);
     send(owner, { t: 'ready', id: live.id, expiresAt: live.expiresAt });
 
-    const onOutput = (decoder: StringDecoder) => (chunk: Buffer) => {
-      const text = decoder.write(chunk);
+    const behind = () => Math.max(owner.bufferedAmount, reader?.waiting ?? 0);
+    let paused = false;
+    const onOutput = (text: string) => {
       if (!text || live.ending) return;
       this.#show(live, text);
-      if (owner.bufferedAmount > HIGH_WATER || live.reader.waiting > HIGH_WATER) {
-        channel.pause();
+      if (behind() > HIGH_WATER && !paused) {
+        paused = true;
+        link.pause();
         const timer = setInterval(() => {
-          if ((owner.bufferedAmount < HIGH_WATER / 2 && live.reader.waiting < HIGH_WATER / 2) || owner.readyState !== owner.OPEN) {
+          if (behind() < HIGH_WATER / 2 || owner.readyState !== owner.OPEN) {
             clearInterval(timer);
-            channel.resume();
+            paused = false;
+            link.resume();
           }
         }, 50);
       }
     };
-    channel.on('data', onOutput(new StringDecoder('utf8')));
-    channel.stderr.on('data', onOutput(new StringDecoder('utf8')));
-    channel.on('error', (error: Error) => this.#log.warn({ err: error, session: live.id }, 'channel error'));
-    channel.on('close', () => void this.end(live.id, 'The server closed the session'));
 
     owner.on('message', (raw) => {
       if (live.ending) return;
@@ -265,39 +329,75 @@ export class Gateway {
       } catch {
         return;
       }
-      if (message.t === 'i' && typeof message.d === 'string') {
+      if (message.t === 'i' && typeof message.d === 'string' && !reader) {
+        const input = filterInput(message.d, live.locked || live.expiresAt.getTime() <= Date.now());
+        if (!input) return void this.end(live.id, 'The browser sent something Keyridian does not understand');
+        if (input.active) live.lastInput = Date.now();
+        if (input.keep) link.write(input.keep);
+        // The server does not send the pointer back, so the recording gets it from here.
+        if (input.mouse) recorder.add('o', input.mouse);
+      } else if (message.t === 'i' && typeof message.d === 'string' && reader) {
         if (live.locked || live.expiresAt.getTime() <= Date.now()) return;
         live.lastInput = Date.now();
         const text = message.d;
         live.waitingInput += text.length;
         if (live.waitingInput > MAX_WAITING_INPUT) return void this.end(live.id, 'Too much input at once');
         live.input = live.input
-          .then(() => this.#type(live, text))
+          .then(() => this.#type(live, reader, text))
           .catch((error) => {
             this.#log.error({ err: error, session: live.id }, 'input could not be checked');
             return this.end(live.id, 'A command could not be logged, so the session was stopped');
           })
           .finally(() => (live.waitingInput -= text.length));
-      } else if (message.t === 'r') {
+      } else if (message.t === 'r' && reader) {
         Object.assign(live, clampSize(message.c, message.r));
-        live.reader.resize(live.cols, live.rows);
-        channel.setWindow(live.rows, live.cols, 0, 0);
+        reader.resize(live.cols, live.rows);
+        link.resize(live.cols, live.rows);
         recorder.add('r', `${live.cols}x${live.rows}`);
         for (const watcher of live.watchers.keys()) send(watcher, { t: 'r', c: live.cols, r: live.rows });
       }
     });
     owner.on('close', () => void this.end(live.id, 'The browser was closed'));
     if (owner.readyState !== owner.OPEN) void this.end(live.id, 'The browser was closed');
+    return onOutput;
   }
 
-  watch(id: string, socket: WebSocket, loginHash: string): void {
+  async watch(id: string, socket: WebSocket, loginHash: string): Promise<void> {
     const live = this.#live.get(id);
     if (!live || live.ending) throw notFound('Live session');
+    if (live.desktop) return this.#watchDesktop(live, live.desktop, socket, loginHash);
     send(socket, { t: 'r', c: live.cols, r: live.rows });
     send(socket, { t: 'o', d: live.backlog });
     send(socket, { t: 'lock', v: live.locked, by: live.lockedBy });
     live.watchers.set(socket, loginHash);
     socket.on('close', () => live.watchers.delete(socket));
+  }
+
+  async #watchDesktop(live: Live, name: string, socket: WebSocket, loginHash: string): Promise<void> {
+    const view = await joinDesktop(this.#guacd!, name, {
+      onData: (text) => void (socket.bufferedAmount > HIGH_WATER * 4 ? socket.close(1013, 'Too slow') : send(socket, { t: 'o', d: text })),
+      onClose: () => socket.close(1000),
+    });
+    socket.on('close', () => {
+      view.close();
+      live.watchers.delete(socket);
+    });
+    if (live.ending || socket.readyState !== socket.OPEN) {
+      view.close();
+      return socket.close(1000);
+    }
+    live.watchers.set(socket, loginHash);
+    send(socket, { t: 'lock', v: live.locked, by: live.lockedBy });
+    socket.on('message', (raw) => {
+      try {
+        const message = JSON.parse(raw.toString());
+        // Always as if locked: only the signs of life get through, so watching stays watching.
+        const input = typeof message.d === 'string' ? filterInput(message.d, true) : null;
+        if (input?.keep) view.write(input.keep);
+      } catch {
+        socket.close(1008);
+      }
+    });
   }
 
   async setLocked(id: string, locked: boolean, actor: Actor): Promise<void> {
@@ -319,9 +419,7 @@ export class Gateway {
 
   async #finish(live: Live, reason: string, by?: Actor): Promise<void> {
     // Cut the connection before anything that can fail or wait.
-    live.channel.close();
-    live.ssh.end();
-    setTimeout(() => live.ssh.destroy(), 2000).unref();
+    live.link.close();
     for (const socket of [live.owner, ...live.watchers.keys()]) {
       send(socket, { t: 'end', reason });
       socket.close(1000);
@@ -345,7 +443,7 @@ export class Gateway {
     } catch (error) {
       this.#log.error({ err: error, session: live.id }, 'session end was not saved');
     } finally {
-      live.reader.dispose();
+      live.reader?.dispose();
       this.#live.delete(live.id);
     }
   }

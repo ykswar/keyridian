@@ -22,6 +22,10 @@ export function fingerprint(hostKey: string): string {
   return `SHA256:${createHash('sha256').update(Buffer.from(hostKey, 'base64')).digest('base64').replace(/=+$/, '')}`;
 }
 
+/** Windows shows certificates as hexadecimal, ssh-keygen shows host keys as base64. */
+export const fingerprintFor = (protocol: string, key: string) =>
+  protocol === 'rdp' ? createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').toUpperCase().replace(/..(?=.)/g, '$&:') : fingerprint(key);
+
 export function hostKeyType(hostKey: string): string {
   const blob = Buffer.from(hostKey, 'base64');
   return blob.subarray(4, 4 + blob.readUInt32BE(0)).toString();

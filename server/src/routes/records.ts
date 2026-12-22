@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { Readable } from 'node:stream';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
 import type { User } from '../auth.ts';
@@ -9,7 +10,7 @@ import { clampSize, recordingKeyContext } from '../gateway.ts';
 import { idParam, parse, uuid } from './validate.ts';
 
 const LIST = `
-  SELECT s.id, s.user_id, s.started_at, s.ended_at, s.end_reason, s.duration_ms, s.recording_state, s.recording_bytes, s.recording_sha256, s.client_ip,
+  SELECT s.id, s.kind, s.user_id, s.started_at, s.ended_at, s.end_reason, s.duration_ms, s.recording_state, s.recording_bytes, s.recording_sha256, s.client_ip,
          s.request_id, r.expires_at, r.reason, r.ticket, u.display_name AS person, c.username AS account, a.name AS asset, a.type AS asset_type,
          (SELECT count(*) FROM session_commands x WHERE x.session_id = s.id) AS commands,
          (SELECT count(*) FROM session_commands x WHERE x.session_id = s.id AND x.outcome <> 'run') AS violations
@@ -37,12 +38,30 @@ export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<
   app.get('/api/records/:id/replay', { config: { access: 'any' } }, async (req, reply) => {
     const { id } = parse(idParam, req.params);
     const row = await visible(id, req.user);
+    if (row.kind !== 'terminal') throw conflict('This is a desktop recording.');
     if (!row.ended_at) throw conflict('This session is still live.');
     if (!row.recording_key) throw new HttpError(410, 'gone', 'This recording was removed by the retention rule or was never made.');
     const { events, complete } = await store.read(id, vault.decrypt(row.recording_key, recordingKeyContext(id)));
     await audit.log(req.user, 'session.replayed', row.label, { session: id, user: row.person, complete });
     reply.header('cache-control', 'no-store');
     return { events, complete };
+  });
+
+  /** A desktop recording as one stream of Guacamole instructions. It is checked from end to end before the first byte goes out. */
+  app.get('/api/records/:id/desktop', { config: { access: 'any' } }, async (req, reply) => {
+    const { id } = parse(idParam, req.params);
+    const row = await visible(id, req.user);
+    if (row.kind !== 'desktop') throw conflict('This is a terminal recording.');
+    if (!row.ended_at) throw conflict('This session is still live.');
+    if (!row.recording_key) throw new HttpError(410, 'gone', 'This recording was removed by the retention rule or was never made.');
+    const key = vault.decrypt(row.recording_key, recordingKeyContext(id));
+    let complete = false;
+    for await (const frame of store.frames(id, key)) complete = frame.complete;
+    await audit.log(req.user, 'session.replayed', row.label, { session: id, user: row.person, complete });
+    reply.header('content-type', 'application/octet-stream').header('cache-control', 'no-store').header('x-keyridian-complete', String(complete));
+    return reply.send(Readable.from((async function* () {
+      for await (const { events } of store.frames(id, key)) yield Buffer.from(events.map((e) => e[2]).join(''));
+    })()));
   });
 
   app.get('/api/records/:id/commands', { config: { access: 'any' } }, async (req) => {
@@ -75,8 +94,8 @@ export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<
 
   app.get('/api/terminal', { websocket: true, config: { access: 'requests.create' } }, async (socket, req) => {
     try {
-      const q = parse(z.object({ request: uuid, cols: z.string().optional(), rows: z.string().optional() }), req.query);
-      await gateway.open(socket, q.request, req.user, clampSize(q.cols, q.rows));
+      const q = parse(z.object({ request: uuid, cols: z.string().optional(), rows: z.string().optional(), width: z.string().optional(), height: z.string().optional() }), req.query);
+      await gateway.open(socket, q.request, req.user, clampSize(q.cols, q.rows, q.width, q.height));
     } catch (error) {
       refuse(socket, error);
     }
@@ -87,7 +106,7 @@ export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<
       const { id } = parse(idParam, req.params);
       const row = await visible(id, req.user);
       await audit.log(req.user, 'session.watched', row.label, { session: id, user: row.person });
-      gateway.watch(id, socket, req.user.loginHash);
+      await gateway.watch(id, socket, req.user.loginHash);
     } catch (error) {
       refuse(socket, error);
     }

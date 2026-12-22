@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { open as openFile, readFile, rm, stat } from 'node:fs/promises';
+import { open as openFile, rm, stat } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { open, seal } from './crypto.ts';
@@ -96,34 +96,50 @@ export class RecordingStore {
   remove = (sessionId: string) => rm(this.path(sessionId), { force: true });
   size = async (sessionId: string) => (await stat(this.path(sessionId))).size;
 
-  /** `complete` is false when the file ends early or a frame does not authenticate; the events before that point are still returned. */
-  async read(sessionId: string, key: Buffer): Promise<{ events: Event[]; complete: boolean }> {
-    const data = await readFile(this.path(sessionId));
-    const events: Event[] = [];
-    let at = 0;
-    for (let index = 0; at + 4 <= data.length; index++) {
-      const end = at + 4 + data.readUInt32BE(at);
-      if (end > data.length) break;
-      const box = data.subarray(at + 4, end);
-      const last = end === data.length;
-      let frame: Buffer;
-      let marked = last;
-      try {
-        frame = open(key, box, context(sessionId, index, last));
-      } catch {
-        if (!last) break;
+  /** Reads a recording frame by frame. `complete` is only true on the final frame, when nothing is missing. Stops at the first frame that does not authenticate. */
+  async *frames(sessionId: string, key: Buffer): AsyncGenerator<{ events: Event[]; complete: boolean }> {
+    const file = await openFile(this.path(sessionId), 'r');
+    try {
+      const { size } = await file.stat();
+      const head = Buffer.alloc(4);
+      let at = 0;
+      for (let index = 0; at + 4 <= size; index++) {
+        await file.read(head, 0, 4, at);
+        const end = at + 4 + head.readUInt32BE(0);
+        if (end > size) return;
+        const box = Buffer.alloc(end - at - 4);
+        await file.read(box, 0, box.length, at + 4);
+        const last = end === size;
+        const read = (marked: boolean) => JSON.parse(open(key, box, context(sessionId, index, marked)).toString()) as Event[];
+        let events: Event[];
+        let marked = last;
         try {
-          // The final frame of a file that was cut off is an ordinary one.
-          frame = open(key, box, context(sessionId, index, false));
-          marked = false;
+          events = read(last);
         } catch {
-          break;
+          if (!last) return;
+          try {
+            // The final frame of a file that was cut off is an ordinary one.
+            events = read(false);
+            marked = false;
+          } catch {
+            return;
+          }
         }
+        yield { events, complete: marked };
+        at = end;
       }
-      for (const event of JSON.parse(frame.toString()) as Event[]) events.push(event);
-      if (last) return { events, complete: marked };
-      at = end;
+    } finally {
+      await file.close();
     }
-    return { events, complete: false };
+  }
+
+  async read(sessionId: string, key: Buffer): Promise<{ events: Event[]; complete: boolean }> {
+    const events: Event[] = [];
+    let complete = false;
+    for await (const frame of this.frames(sessionId, key)) {
+      for (const event of frame.events) events.push(event);
+      complete = frame.complete;
+    }
+    return { events, complete };
   }
 }

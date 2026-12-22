@@ -165,3 +165,7 @@ dl.facts dd { margin: 0; }
 .matrix th, .matrix td { white-space: nowrap; }
 .matrix td button { border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; background: color-mix(in srgb, var(--acc) 12%, transparent); color: var(--ink); cursor: pointer; text-align: left; }
 .matrix td button:hover { border-color: var(--acc); }
+
+.desktop { background: var(--term); height: min(620px, 60vh); display: grid; place-items: center; overflow: hidden; }
+.desktop.tall { height: calc(100vh - 250px); min-height: 320px; }
+.desktop.tall:focus { outline: 2px solid var(--acc); outline-offset: 2px; }

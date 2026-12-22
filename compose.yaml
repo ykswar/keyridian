@@ -30,11 +30,22 @@ services:
       KEYRIDIAN_PUBLIC_URL: https://${KEYRIDIAN_HOST:?run deploy/install.sh first}
       # Only Caddy can reach this port, and it sets the client address itself.
       KEYRIDIAN_TRUST_PROXY: 'true'
+      KEYRIDIAN_GUACD: guacd:4822
     volumes:
       - data:/data
-    networks: [internal, default]
+    networks: [internal, desktop, default]
     read_only: true
     tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+
+  # Apache Guacamole's RDP client. It has no sign-in of its own, so only the app may reach it.
+  guacd:
+    image: guacamole/guacd:1.6.0
+    restart: unless-stopped
+    networks: [desktop, outbound]
+    read_only: true
+    tmpfs: [/tmp, /home/guacd]
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']
 
@@ -61,6 +72,9 @@ services:
 networks:
   internal:
     internal: true
+  desktop:
+    internal: true
+  outbound:
 
 volumes:
   db:

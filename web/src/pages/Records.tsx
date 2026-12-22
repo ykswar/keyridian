@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api, useApi } from '../api.ts';
 import { duration, plural, timeLeft, when } from '../format.ts';
-import { CommandList, Replay, WatchTerminal } from '../terminal.tsx';
+import { ReplayView, Watch } from '../session-view.tsx';
 import { Dialog, Empty, Figures, PageHead, Problem, useAction, useMe } from '../ui.tsx';
 
 const size = (bytes: number | null) => (!bytes ? '' : bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
@@ -62,7 +62,7 @@ export function Records() {
                   <tr key={r.id}>
                     <td className="name">{r.person}</td><td>{r.account} on {r.asset}</td><td>{when(r.started_at)}</td>
                     <td>{duration(r.duration_ms)}<div className="muted tiny">{size(r.recording_bytes)}</div></td>
-                    <td>{r.commands}{r.violations > 0 && <div className="bad tiny">{plural(r.violations, 'stopped', 'stopped')}</div>}</td>
+                    <td>{r.kind === 'desktop' ? <span className="muted">Desktop</span> : r.commands}{r.violations > 0 && <div className="bad tiny">{plural(r.violations, 'stopped', 'stopped')}</div>}</td>
                     <td>{r.end_reason}{r.recording_state === 'partial' && <div className="warn tiny">Incomplete recording</div>}</td>
                     <td style={{ maxWidth: 220 }}>{r.reason}{r.ticket && <div className="muted tiny">{r.ticket}</div>}</td>
                     <td className="actions">{r.recording_state === 'purged' ? <span className="muted">Removed</span> : <button className="link" onClick={() => setOpen({ row: r, view: 'replay' })}>Replay</button>}</td>
@@ -76,7 +76,7 @@ export function Records() {
       </div>
       {open && (
         <Dialog wide title={`${open.row.person}: ${open.row.account} on ${open.row.asset}`} onClose={() => setOpen(null)}>
-          {open.view === 'watch' ? <><WatchTerminal sessionId={open.row.id} onEnd={reload} /><CommandList sessionId={open.row.id} live /></> : <Replay sessionId={open.row.id} />}
+          {open.view === 'watch' ? <Watch session={open.row} commands onEnd={reload} /> : <ReplayView session={open.row} />}
           {open.view === 'replay' && open.row.recording_sha256 && <p className="tiny muted">SHA-256 of the encrypted file: <span className="mono">{open.row.recording_sha256}</span></p>}
         </Dialog>
       )}

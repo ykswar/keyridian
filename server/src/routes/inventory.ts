@@ -8,7 +8,7 @@ import type { Context } from '../context.ts';
 import type { Queryable } from '../db.ts';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { LINUX_USER, ROTATABLE, secretContext } from '../rotation.ts';
-import { fingerprint } from '../ssh.ts';
+import { fingerprintFor } from '../ssh.ts';
 import { idParam, isForeignKeyViolation, isUniqueViolation, parse, required, text, uuid } from './validate.ts';
 
 const HOSTNAME = /^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$/i;
@@ -71,9 +71,9 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
     );
     return rows.map(({ host_key, seen_host_key, ...row }) => ({
       ...row,
-      hostKey: host_key && fingerprint(host_key),
-      seenHostKey: seen_host_key && fingerprint(seen_host_key),
-      hostKeyState: row.protocol !== 'ssh' ? 'none' : !host_key ? (seen_host_key ? 'confirm' : 'unknown') : seen_host_key && seen_host_key !== host_key ? 'changed' : 'confirmed',
+      hostKey: host_key && fingerprintFor(row.protocol, host_key),
+      seenHostKey: seen_host_key && fingerprintFor(row.protocol, seen_host_key),
+      hostKeyState: !['ssh', 'rdp'].includes(row.protocol) ? 'none' : !host_key ? (seen_host_key ? 'confirm' : 'unknown') : seen_host_key && seen_host_key !== host_key ? 'changed' : 'confirmed',
     }));
   });
 
@@ -132,9 +132,9 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
     const { id } = parse(idParam, req.params);
     const body = parse(z.object({ fingerprint: required(100) }), req.body);
     await db.tx(async (client) => {
-      const row = (await client.query('SELECT name, seen_host_key FROM assets WHERE id = $1 FOR UPDATE', [id])).rows[0];
+      const row = (await client.query('SELECT name, protocol, seen_host_key FROM assets WHERE id = $1 FOR UPDATE', [id])).rows[0];
       // The person confirms the fingerprint they saw, not whatever was scanned since.
-      if (!row?.seen_host_key || fingerprint(row.seen_host_key) !== body.fingerprint) throw conflict('The host key changed while you were looking. Check it again.');
+      if (!row?.seen_host_key || fingerprintFor(row.protocol, row.seen_host_key) !== body.fingerprint) throw conflict('The host key changed while you were looking. Check it again.');
       await mayRedirect(client, req.user, id);
       await client.query('UPDATE assets SET host_key = seen_host_key WHERE id = $1', [id]);
       await audit.logIn(client, req.user, 'asset.host_key_confirmed', row.name, { fingerprint: body.fingerprint });

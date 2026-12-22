@@ -1,6 +1,6 @@
 # Keyridian
 
-Privileged access management: a vault for admin accounts, approval before use, recorded SSH sessions, automatic password rotation and a tamper-evident audit log.
+Privileged access management: a vault for admin accounts, approval before use, recorded SSH and RDP sessions, automatic password rotation and a tamper-evident audit log.
 
 **Status: early version.** It has automated tests but no independent security review. Do not store production passwords in it yet.
 
@@ -10,8 +10,8 @@ Privileged access management: a vault for admin accounts, approval before use, r
 |---|---|
 | Dashboard | Live sessions with a live view, approvals, rotation status, latest audit entries |
 | Requests | Ask for time-limited access, approve or deny (up to three approvers, never your own request), revoke |
-| Records | Watch, lock and end live SSH sessions, replay encrypted recordings, list of the commands typed |
-| Assets | Onboard servers, group them in enclaves (server groups) and archetypes (platforms), check whether they answer, confirm SSH host keys |
+| Records | Watch, lock and end live SSH and RDP sessions, replay encrypted recordings, list of the commands typed |
+| Assets | Onboard servers, group them in enclaves (server groups) and archetypes (platforms), check whether they answer, confirm SSH host keys and RDP certificates |
 | Credentials | Encrypted vault for passwords and SSH keys, rotation for Linux and PostgreSQL |
 | Policies | Approvals, longest access, tickets, rotation schedule, who may ask, and command rules that block a command, suspend or end the session |
 | Users & Roles | People, built-in and custom roles, two-step sign-in (TOTP) |
@@ -21,8 +21,8 @@ Privileged access management: a vault for admin accounts, approval before use, r
 
 ## What does not work yet
 
-- RDP sessions and Windows password rotation. Windows assets can be listed, checked and their passwords stored.
-- Rules for what people do inside a Windows desktop.
+- Windows password rotation.
+- Rules for what people do inside a Windows desktop, such as changing network settings. The screen is recorded, but not which commands were typed there.
 - Rotation of SSH keys, network devices and databases other than PostgreSQL.
 - Directory sign-in (LDAP, Active Directory, SSO).
 - Notifications by email or chat.
@@ -50,6 +50,12 @@ A command rule sees through `sudo`, `env`, pipes, `$(...)`, `bash -c "..."` and 
 
 Removing old recordings (Configuration) keeps the command log.
 
+## RDP sessions
+
+RDP runs through [guacd](https://guacamole.apache.org/), a separate container that only the app can reach. The server has to offer NLA or TLS; the old RDP encryption is refused, because it does not prove which server answers. An administrator confirms the certificate once, like an SSH host key. Windows makes a new one about every six months, and then it has to be confirmed again. Clipboard, files, printers and sound are off.
+
+The automated tests use xrdp (TLS). NLA was tried by hand with FreeRDP's own server. It has not been tried with a real Windows server yet.
+
 ## Development
 
 Needs Node.js 22.18 or newer and PostgreSQL.
@@ -62,4 +68,4 @@ export KEYRIDIAN_PUBLIC_URL=http://localhost:5173
 npm run dev:server   # and in a second terminal: npm run dev:web
 ```
 
-Tests run against a real PostgreSQL and a real SSH server. `server/test/targets.sh` sets up the SSH side: it creates Linux accounts, so run it as root on a disposable machine. Then `npm test`.
+Tests run against a real PostgreSQL and a real SSH server. `server/test/targets.sh` sets up the SSH side: it creates Linux accounts, so run it as root on a disposable machine. Then `npm test`. For the RDP tests, also run `server/test/rdp-target.sh`, start guacd 1.6 and set `TEST_GUACD=4822`.

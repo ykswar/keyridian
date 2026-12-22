@@ -116,7 +116,7 @@ function CommandRules({ manage }: { manage: boolean }) {
   return (
     <section className="card col">
       <div className="row between"><h2>Command rules</h2>{manage && <button className="btn primary" onClick={() => setDialog({ kind: 'edit' })}>Add command rule</button>}</div>
-      <p className="soft small">Keyridian checks every line in an SSH session before it runs. A change applies at once, also to sessions that are open. Rules read what is typed, so a script, an alias or encoded text can still hide a command. For a hard limit, also restrict the account on the server itself.</p>
+      <p className="soft small">Keyridian checks every line in an SSH session before it runs. RDP sessions are recorded, but rules do not apply to them. A change applies at once, also to sessions that are open. Rules read what is typed, so a script, an alias or encoded text can still hide a command. For a hard limit, also restrict the account on the server itself.</p>
       <Problem>{error}</Problem>
       <div className="scroll">
         <table className="log" style={{ minWidth: 820 }}>
