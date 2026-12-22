@@ -1,0 +1,254 @@
+import type { FastifyInstance } from 'fastify';
+import { isIP } from 'node:net';
+import ssh2 from 'ssh2';
+import { z } from 'zod';
+import { can } from '../auth.ts';
+import type { Context } from '../context.ts';
+import { badRequest, conflict, notFound } from '../errors.ts';
+import { LINUX_USER, ROTATABLE, secretContext } from '../rotation.ts';
+import { fingerprint } from '../ssh.ts';
+import { idParam, isForeignKeyViolation, isUniqueViolation, parse, required, text, uuid } from './validate.ts';
+
+const HOSTNAME = /^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$/i;
+
+const assetBody = z.object({
+  name: required(80),
+  type: z.enum(['linux', 'windows', 'database', 'network']),
+  address: required(253).refine((v) => isIP(v) !== 0 || HOSTNAME.test(v), 'must be an IP address or a host name'),
+  port: z.number().int().min(1).max(65535),
+  protocol: z.enum(['ssh', 'postgres', 'rdp']),
+  tlsMode: z.enum(['off', 'require', 'verify']).default('verify'),
+  notes: text(500).default(''),
+});
+
+const secretBody = z.string().min(1, 'is required').max(20000);
+
+function checkSecret(kind: 'password' | 'ssh_key', secret: string): string {
+  if (kind === 'password') {
+    if (/[\r\n]/.test(secret)) throw badRequest('A password cannot contain a line break.');
+    return secret;
+  }
+  const key = ssh2.utils.parseKey(secret);
+  if (key instanceof Error) throw badRequest('This private key cannot be read. Use an OpenSSH or PEM key without a passphrase.');
+  if (!(Array.isArray(key) ? key[0] : key).isPrivateKey()) throw badRequest('This is a public key. Paste the private key.');
+  return secret;
+}
+
+export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promise<void> {
+  const { db, audit, vault, health, rotator, gateway } = ctx;
+
+  // Assets
+
+  app.get('/api/assets', { config: { access: 'assets.view' } }, async () => {
+    const rows = await db.rows(
+      `SELECT a.*, count(c.id) AS accounts, max(c.last_rotated_at) AS last_rotated_at, coalesce(bool_or(c.rotation_state IN ('failed','uncertain')), false) AS rotation_failed
+       FROM assets a LEFT JOIN credentials c ON c.asset_id = a.id GROUP BY a.id ORDER BY a.name`,
+    );
+    return rows.map(({ host_key, seen_host_key, ...row }) => ({
+      ...row,
+      hostKey: host_key && fingerprint(host_key),
+      seenHostKey: seen_host_key && fingerprint(seen_host_key),
+      hostKeyState: row.protocol !== 'ssh' ? 'none' : !host_key ? (seen_host_key ? 'confirm' : 'unknown') : seen_host_key && seen_host_key !== host_key ? 'changed' : 'confirmed',
+    }));
+  });
+
+  const nameTaken = (error: unknown): never => {
+    throw isUniqueViolation(error) ? conflict('An asset with this name already exists.') : error;
+  };
+
+  app.post('/api/assets', { config: { access: 'assets.manage' } }, async (req) => {
+    const b = parse(assetBody, req.body);
+    const id = await db
+      .tx(async (client) => {
+        const row = await client.query('INSERT INTO assets (name, type, address, port, protocol, tls_mode, notes) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id', [
+          b.name, b.type, b.address, b.port, b.protocol, b.tlsMode, b.notes,
+        ]);
+        await audit.logIn(client, req.user, 'asset.onboarded', b.name, { address: b.address, port: b.port, type: b.type, protocol: b.protocol });
+        return row.rows[0].id as string;
+      })
+      .catch(nameTaken);
+    await health.checkAsset(id);
+    return { id };
+  });
+
+  app.put('/api/assets/:id', { config: { access: 'assets.manage' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(assetBody, req.body);
+    const moved = await db
+      .tx(async (client) => {
+        const old = (await client.query('SELECT * FROM assets WHERE id = $1 FOR UPDATE', [id])).rows[0];
+        if (!old) throw notFound('Asset');
+        // A new address is a new server until someone confirms its host key.
+        const changed = old.address !== b.address || old.port !== b.port || old.protocol !== b.protocol;
+        await client.query(
+          `UPDATE assets SET name=$2, type=$3, address=$4, port=$5, protocol=$6, tls_mode=$7, notes=$8,
+             host_key = CASE WHEN $9 THEN NULL ELSE host_key END, seen_host_key = CASE WHEN $9 THEN NULL ELSE seen_host_key END WHERE id = $1`,
+          [id, b.name, b.type, b.address, b.port, b.protocol, b.tlsMode, b.notes, changed],
+        );
+        await audit.logIn(client, req.user, 'asset.changed', b.name, { address: b.address, port: b.port, type: b.type, protocol: b.protocol, tlsMode: b.tlsMode, hostKeyReset: changed });
+        return changed;
+      })
+      .catch(nameTaken);
+    if (moved) await health.checkAsset(id);
+    return { ok: true };
+  });
+
+  app.post('/api/assets/:id/check', { config: { access: 'assets.manage' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    await health.checkAsset(id);
+    return { ok: true };
+  });
+
+  app.post('/api/assets/:id/confirm-host-key', { config: { access: 'assets.manage' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const body = parse(z.object({ fingerprint: required(100) }), req.body);
+    await db.tx(async (client) => {
+      const row = (await client.query('SELECT name, seen_host_key FROM assets WHERE id = $1 FOR UPDATE', [id])).rows[0];
+      // The person confirms the fingerprint they saw, not whatever was scanned since.
+      if (!row?.seen_host_key || fingerprint(row.seen_host_key) !== body.fingerprint) throw conflict('The host key changed while you were looking. Check it again.');
+      await client.query('UPDATE assets SET host_key = seen_host_key WHERE id = $1', [id]);
+      await audit.logIn(client, req.user, 'asset.host_key_confirmed', row.name, { fingerprint: body.fingerprint });
+    });
+    return { ok: true };
+  });
+
+  app.delete('/api/assets/:id', { config: { access: 'assets.manage' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    await db
+      .tx(async (client) => {
+        const row = (await client.query('DELETE FROM assets WHERE id = $1 RETURNING name', [id])).rows[0];
+        if (!row) throw notFound('Asset');
+        await audit.logIn(client, req.user, 'asset.removed', row.name);
+      })
+      .catch((error) => {
+        throw isForeignKeyViolation(error) ? conflict('Remove the accounts on this asset first.') : error;
+      });
+    return { ok: true };
+  });
+
+  // Accounts in the vault. No route here returns a secret.
+
+  app.get('/api/credentials', { config: { access: 'assets.view' } }, async () => {
+    const rows = await db.rows(
+      `SELECT c.id, c.asset_id, c.username, c.kind, c.policy_id, c.is_manager, c.rotation_state, c.rotation_error, c.last_rotated_at, c.next_rotation_at, c.created_at,
+              a.name AS asset, a.type AS asset_type, a.protocol, p.name AS policy, ${ROTATABLE} AS rotatable
+       FROM credentials c JOIN assets a ON a.id = c.asset_id JOIN policies p ON p.id = c.policy_id ORDER BY a.name, c.username`,
+    );
+    return rows.map((r) => ({ ...r, rotating: rotator.isRunning(r.id) }));
+  });
+
+  const credentialConflict = (error: unknown): never => {
+    if (isUniqueViolation(error)) {
+      throw conflict((error as { constraint?: string }).constraint === 'one_manager_per_asset' ? 'This asset already has a manager account.' : 'This account is already in the vault.');
+    }
+    throw isForeignKeyViolation(error) ? badRequest('The asset or policy does not exist.') : error;
+  };
+
+  app.post('/api/credentials', { config: { access: 'credentials.manage' } }, async (req) => {
+    const b = parse(
+      z.object({ assetId: uuid, username: required(64), kind: z.enum(['password', 'ssh_key']), secret: secretBody, policyId: uuid, isManager: z.boolean().default(false) }),
+      req.body,
+    );
+    const asset = await db.one('SELECT name, type, protocol FROM assets WHERE id = $1', [b.assetId]);
+    if (!asset) throw notFound('Asset');
+    if (asset.type === 'linux' && !LINUX_USER.test(b.username)) throw badRequest('This is not a valid Linux username.');
+    if (b.kind === 'ssh_key' && asset.protocol !== 'ssh') throw badRequest('SSH keys only work on assets that open with SSH.');
+    if (b.isManager && asset.protocol !== 'ssh') throw badRequest('Only assets that open with SSH use a manager account.');
+    const secret = checkSecret(b.kind, b.secret);
+    const id = crypto.randomUUID();
+    await db
+      .tx(async (client) => {
+        await client.query(
+          `INSERT INTO credentials (id, asset_id, username, kind, policy_id, is_manager, secret, next_rotation_at)
+           SELECT $1,$2,$3,$4,$5,$6,$7, now() + make_interval(days => rotation_days) FROM policies WHERE id = $5`,
+          [id, b.assetId, b.username, b.kind, b.policyId, b.isManager, vault.encrypt(secret, secretContext(id))],
+        ).then((r) => {
+          if (!r.rowCount) throw badRequest('The policy does not exist.');
+        });
+        await audit.logIn(client, req.user, 'credential.added', `${b.username} on ${asset.name}`, { kind: b.kind, manager: b.isManager });
+      })
+      .catch(credentialConflict);
+    return { id };
+  });
+
+  /** Changes the policy or role of an account, or replaces the stored secret after it was changed by hand on the server. */
+  app.put('/api/credentials/:id', { config: { access: 'credentials.manage' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ policyId: uuid, isManager: z.boolean(), secret: secretBody.optional() }), req.body);
+    if (rotator.isRunning(id)) throw conflict('This password is being rotated. Try again in a moment.');
+    await db
+      .tx(async (client) => {
+        const row = (
+          await client.query('SELECT c.*, a.name AS asset, a.protocol FROM credentials c JOIN assets a ON a.id = c.asset_id WHERE c.id = $1 FOR UPDATE OF c', [id])
+        ).rows[0];
+        if (!row) throw notFound('Account');
+        if (b.isManager && row.protocol !== 'ssh') throw badRequest('Only assets that open with SSH use a manager account.');
+        await client.query(
+          `UPDATE credentials c SET policy_id = p.id, is_manager = $3,
+             next_rotation_at = CASE WHEN c.policy_id = p.id THEN c.next_rotation_at ELSE coalesce(c.last_rotated_at, now()) + make_interval(days => p.rotation_days) END
+           FROM policies p WHERE c.id = $1 AND p.id = $2`,
+          [id, b.policyId, b.isManager],
+        ).then((r) => {
+          if (!r.rowCount) throw badRequest('The policy does not exist.');
+        });
+        if (b.secret !== undefined) {
+          await client.query('INSERT INTO credential_history (credential_id, secret) VALUES ($1,$2)', [id, row.secret]);
+          await client.query("UPDATE credentials SET secret = $2, pending_secret = NULL, rotation_state = 'never', rotation_error = '' WHERE id = $1", [
+            id, vault.encrypt(checkSecret(row.kind, b.secret), secretContext(id)),
+          ]);
+        }
+        await audit.logIn(client, req.user, 'credential.changed', `${row.username} on ${row.asset}`, {
+          policyChanged: row.policy_id !== b.policyId, manager: b.isManager, secretReplaced: b.secret !== undefined,
+        });
+      })
+      .catch(credentialConflict);
+    return { ok: true };
+  });
+
+  app.post('/api/credentials/:id/rotate', { config: { access: 'credentials.manage' } }, async (req) => rotator.rotate(parse(idParam, req.params).id, req.user));
+
+  app.post('/api/credentials/:id/test', { config: { access: 'credentials.manage' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const row = await db.one("SELECT c.username || ' on ' || a.name AS label FROM credentials c JOIN assets a ON a.id = c.asset_id WHERE c.id = $1", [id]);
+    if (!row) throw notFound('Account');
+    const result = await rotator.test(id);
+    await audit.log(req.user, 'credential.tested', row.label, { result: result.state });
+    return result;
+  });
+
+  app.post('/api/credentials/retry-failed', { config: { access: 'credentials.manage' } }, async (req) => {
+    const rows = await db.rows("UPDATE credentials SET next_rotation_at = now() WHERE rotation_state IN ('failed', 'uncertain') RETURNING id");
+    await audit.log(req.user, 'credential.retry_failed', '', { count: rows.length });
+    void rotator.runDue().catch((error) => app.log.error({ err: error }, 'retry failed'));
+    return { queued: rows.length };
+  });
+
+  app.delete('/api/credentials/:id', { config: { access: 'credentials.manage' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    if (rotator.isRunning(id)) throw conflict('This password is being rotated. Try again in a moment.');
+    await db
+      .tx(async (client) => {
+        const row = (await client.query('DELETE FROM credentials c USING assets a WHERE c.id = $1 AND a.id = c.asset_id RETURNING c.username, a.name AS asset', [id])).rows[0];
+        if (!row) throw notFound('Account');
+        await audit.logIn(client, req.user, 'credential.removed', `${row.username} on ${row.asset}`);
+      })
+      .catch((error) => {
+        throw isForeignKeyViolation(error) ? conflict('This account has requests or recordings, so it stays for the audit trail.') : error;
+      });
+    await gateway.endWhere((live) => live.credentialId === id, 'The account was removed', req.user);
+    return { ok: true };
+  });
+
+  app.get('/api/search', { config: { access: 'assets.view' } }, async (req) => {
+    const { q } = parse(z.object({ q: z.string().trim().min(1).max(100) }), req.query);
+    return db.rows(
+      `SELECT * FROM (
+         SELECT 'asset' AS kind, name AS label, address AS hint FROM assets WHERE strpos(lower(name || ' ' || address), lower($1)) > 0
+         UNION ALL SELECT 'account', c.username || ' on ' || a.name, p.name || ' policy' FROM credentials c JOIN assets a ON a.id = c.asset_id JOIN policies p ON p.id = c.policy_id
+           WHERE strpos(lower(c.username || ' ' || a.name), lower($1)) > 0
+         UNION ALL SELECT 'person', u.display_name, r.name FROM users u JOIN roles r ON r.id = u.role_id WHERE $2 AND strpos(lower(u.display_name || ' ' || u.username), lower($1)) > 0
+       ) found ORDER BY kind, label LIMIT 12`,
+      [q, can(req.user, 'users.manage')],
+    );
+  });
+}

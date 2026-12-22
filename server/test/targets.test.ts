@@ -1,0 +1,166 @@
+// Runs against real servers: see targets.sh for the SSH accounts.
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import pg from 'pg';
+import { addPerson, adminQuery, pgTarget, startServer, until } from './helpers.ts';
+import type { Client } from './helpers.ts';
+
+let server: Awaited<ReturnType<typeof startServer>>;
+let admin: Client;
+let user: Client;
+let userId: string;
+let policyId: string;
+let assetId: string;
+const accounts: Record<string, string> = {};
+
+const credential = async (id: string) => (await admin.ok('GET', '/api/credentials')).find((c: any) => c.id === id);
+
+async function approved(credentialId: string, mode = 'session', client = user): Promise<string> {
+  const { id } = await client.ok('POST', '/api/requests', { credentialId, mode, reason: 'Test work', minutes: 30 });
+  await admin.ok('POST', `/api/requests/${id}/decision`, { decision: 'approve' });
+  return id;
+}
+
+async function openShell(requestId: string) {
+  const socket = user.socket(`/api/terminal?request=${requestId}&cols=100&rows=30`);
+  await until(() => socket.ready || socket.ended, 'shell');
+  assert.ok(socket.ready, socket.ended);
+  return { socket, id: socket.ready!.id };
+}
+
+before(async () => {
+  server = await startServer();
+  admin = await server.client().setup();
+  ({ client: user, id: userId } = await addPerson(server, admin, 'dimas', 'User'));
+  policyId = (await admin.ok('GET', '/api/policies')).find((p: any) => p.name === 'Standard').id;
+  ({ id: assetId } = await admin.ok('POST', '/api/assets', { name: 'test-ssh', type: 'linux', address: '127.0.0.1', port: 2222, protocol: 'ssh' }));
+  for (const [username, secret, isManager] of [['krself', 'Self-start-1', false], ['krapp', 'App-start-1', false]] as const) {
+    accounts[username] = (await admin.ok('POST', '/api/credentials', { assetId, username, kind: 'password', secret, policyId, isManager })).id;
+  }
+});
+after(() => server.app.close());
+
+test('nothing signs in before the host key is confirmed', async () => {
+  const [asset] = await admin.ok('GET', '/api/assets');
+  assert.equal(asset.reach_state, 'reachable');
+  assert.equal(asset.hostKeyState, 'confirm');
+  const result = await admin.ok('POST', `/api/credentials/${accounts.krself}/test`);
+  assert.match(result.message, /Confirm the host key/);
+  assert.equal((await admin.call('POST', `/api/assets/${assetId}/confirm-host-key`, { fingerprint: 'SHA256:other' })).status, 409);
+  await admin.ok('POST', `/api/assets/${assetId}/confirm-host-key`, { fingerprint: asset.seenHostKey });
+  assert.equal((await admin.ok('POST', `/api/credentials/${accounts.krself}/test`)).state, 'ok');
+});
+
+test('an account changes its own password with passwd', async () => {
+  assert.deepEqual(await admin.ok('POST', `/api/credentials/${accounts.krself}/rotate`), { ok: true });
+  assert.equal((await credential(accounts.krself)).rotation_state, 'ok');
+  assert.equal((await admin.ok('POST', `/api/credentials/${accounts.krself}/test`)).state, 'ok');
+});
+
+test('a manager account changes the password of another account with sudo', async () => {
+  accounts.krmanager = (await admin.ok('POST', '/api/credentials', { assetId, username: 'krmanager', kind: 'password', secret: 'Manager-start-1', policyId, isManager: true })).id;
+  // The stored password of krapp does not have to be right for the manager to repair it.
+  await admin.ok('PUT', `/api/credentials/${accounts.krapp}`, { policyId, isManager: false, secret: 'no longer correct' });
+  assert.equal((await admin.ok('POST', `/api/credentials/${accounts.krapp}/test`)).state, 'refused');
+  assert.deepEqual(await admin.ok('POST', `/api/credentials/${accounts.krapp}/rotate`), { ok: true });
+  assert.equal((await admin.ok('POST', `/api/credentials/${accounts.krapp}/test`)).state, 'ok');
+});
+
+test('a half finished rotation is recovered', async () => {
+  const { db, vault } = server.ctx;
+  const id = accounts.krapp;
+  // The state after a crash between the change on the server and the save here: the live password is the pending one.
+  await db.pool.query("UPDATE credentials SET pending_secret = secret, secret = $2, rotation_state = 'uncertain' WHERE id = $1", [id, vault.encrypt('the old one', `credential:${id}`)]);
+  assert.deepEqual(await admin.ok('POST', `/api/credentials/${id}/rotate`), { ok: true });
+  assert.equal((await admin.ok('POST', `/api/credentials/${id}/test`)).state, 'ok');
+});
+
+test('a PostgreSQL password rotates and the server never sees it in clear text', async () => {
+  const role = `kr_dba_${Date.now()}`;
+  await adminQuery(`CREATE ROLE ${role} LOGIN PASSWORD 'Db-start-1'`);
+  try {
+    const { id: dbAsset } = await admin.ok('POST', '/api/assets', { name: 'test-pg', type: 'database', ...pgTarget(), protocol: 'postgres', tlsMode: 'off' });
+    const { id } = await admin.ok('POST', '/api/credentials', { assetId: dbAsset, username: role, kind: 'password', secret: 'Db-start-1', policyId });
+    assert.deepEqual(await admin.ok('POST', `/api/credentials/${id}/rotate`), { ok: true });
+
+    const request = await approved(id, 'reveal');
+    const { secret } = await user.ok('POST', `/api/requests/${request}/reveal`);
+    const client = new pg.Client({ host: pgTarget().address, port: pgTarget().port, user: role, password: secret, database: 'postgres' });
+    await client.connect();
+    await client.end();
+    assert.equal((await admin.call('POST', `/api/requests/${request}/reveal`)).status, 403);
+    await user.ok('POST', `/api/requests/${request}/close`);
+    assert.equal((await user.call('POST', `/api/requests/${request}/reveal`)).status, 403);
+    const { rows } = await server.ctx.db.pool.query('SELECT 1 FROM audit_log WHERE strpos(detail::text || target, $1) > 0', [secret]);
+    assert.equal(rows.length, 0);
+  } finally {
+    await adminQuery(`DROP ROLE ${role}`);
+  }
+});
+
+test('a session runs, is watched, locked, recorded and replayed', async () => {
+  const request = await approved(accounts.krapp);
+  const { socket, id } = await openShell(request);
+  socket.type('echo hello-$((40+2))\n');
+  await until(() => socket.output.includes('hello-42'), 'command output');
+
+  const second = user.socket(`/api/terminal?request=${request}`);
+  assert.match(await until(() => second.ended, 'refusal'), /already open/);
+
+  const watcher = admin.socket(`/api/records/${id}/watch`);
+  await until(() => watcher.output.includes('hello-42'), 'backlog for the watcher');
+  assert.equal((await user.call('POST', `/api/records/${id}/lock`, { locked: true })).status, 403);
+
+  await admin.ok('POST', `/api/records/${id}/lock`, { locked: true });
+  await until(() => socket.messages.some((m) => m.t === 'lock' && m.v), 'lock notice');
+  socket.type('echo typed-$((1+1))-locked\n');
+  await new Promise((r) => setTimeout(r, 400));
+  await admin.ok('POST', `/api/records/${id}/lock`, { locked: false });
+  await until(() => socket.messages.some((m) => m.t === 'lock' && !m.v), 'unlock notice');
+  socket.type('echo after-$((2+2))\n');
+  await until(() => watcher.output.includes('after-4'), 'watched output');
+  assert.ok(!socket.output.includes('typed-2-locked'));
+
+  await admin.ok('POST', `/api/records/${id}/end`);
+  assert.match(await until(() => socket.ended, 'end'), /Ended by Ada Admin/);
+  const record = await until(async () => (await user.ok('GET', '/api/records')).find((r: any) => r.id === id && r.ended_at), 'saved record');
+  assert.equal(record.recording_state, 'complete');
+  const replay = await user.ok('GET', `/api/records/${id}/replay`);
+  assert.equal(replay.complete, true);
+  const shown = replay.events.filter((e: any) => e[1] === 'o').map((e: any) => e[2]).join('');
+  assert.ok(shown.includes('hello-42') && shown.includes('after-4'));
+
+  const { client: other } = await addPerson(server, admin, 'other', 'User');
+  assert.equal((await other.call('GET', `/api/records/${id}/replay`)).status, 404);
+  const { client: approver } = await addPerson(server, admin, 'boss', 'Approver');
+  await approver.ok('GET', `/api/records/${id}/replay`);
+});
+
+test('revoking, expiry and blocking a person cut a live session', async () => {
+  const revoked = await approved(accounts.krapp);
+  const one = await openShell(revoked);
+  await admin.ok('POST', `/api/requests/${revoked}/close`);
+  assert.match(await until(() => one.socket.ended, 'revoke'), /revoked/);
+
+  const expiring = await approved(accounts.krapp);
+  await server.ctx.db.pool.query("UPDATE requests SET expires_at = now() + interval '2 seconds' WHERE id = $1", [expiring]);
+  const two = await openShell(expiring);
+  assert.match(await until(() => two.socket.ended, 'expiry'), /ran out/);
+  const late = user.socket(`/api/terminal?request=${expiring}`);
+  assert.match(await until(() => late.ended, 'refusal'), /not approved or has already ended/);
+
+  const three = await openShell(await approved(accounts.krapp));
+  const me = (await admin.ok('GET', '/api/users')).find((u: any) => u.id === userId);
+  await admin.ok('PUT', `/api/users/${userId}`, { name: me.display_name, roleId: me.role_id, active: false });
+  await until(() => three.socket.ended, 'block');
+  assert.equal((await user.call('GET', '/api/requests')).status, 401);
+});
+
+test('a changed host key blocks every sign-in', async () => {
+  await server.ctx.db.pool.query("UPDATE assets SET host_key = replace(host_key, right(host_key, 6), 'AAAAAA') WHERE id = $1", [assetId]);
+  assert.match((await admin.ok('POST', `/api/credentials/${accounts.krapp}/test`)).message, /host key changed/);
+  await admin.ok('POST', `/api/assets/${assetId}/check`);
+  assert.equal((await admin.ok('GET', '/api/assets')).find((a: any) => a.id === assetId).hostKeyState, 'changed');
+  const health = await admin.ok('POST', '/api/health/run');
+  assert.equal(health.find((l: any) => l.id === 'records-assets').status, 'down');
+});
