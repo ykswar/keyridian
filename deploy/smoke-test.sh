@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 jar=$(mktemp)
 trap 'rm -f "$jar"' EXIT
-call() { curl -fsSk -b "$jar" -c "$jar" -H 'x-keyridian: 1' -H 'content-type: application/json' -X "$1" "https://localhost/api$2" ${3:+-d "$3"}; }
+call() { curl -fsSk -b "$jar" -c "$jar" -H 'x-keyridian: 1' -X "$1" "https://localhost/api$2" ${3:+-H 'content-type: application/json' -d "$3"}; }
 token=$(sed -n 's/^KEYRIDIAN_SETUP_TOKEN=//p' .env)
 
 call POST /auth/setup "{\"token\":\"$token\",\"username\":\"smoke\",\"name\":\"Smoke test\",\"password\":\"$(openssl rand -hex 16)\"}" >/dev/null
