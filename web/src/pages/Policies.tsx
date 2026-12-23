@@ -8,7 +8,7 @@ function PolicyForm({ policy, onClose, onDone }: { policy?: any; onClose: () => 
   const { data } = useApi<{ roles: any[] }>('/roles');
   const [form, setForm] = useState({
     name: policy?.name ?? '', description: policy?.description ?? '', approvalsRequired: policy?.approvals_required ?? 1, maxMinutes: policy?.max_minutes ?? 120,
-    ticketRequired: policy?.ticket_required ?? false, allowReveal: policy?.allow_reveal ?? false, rotationDays: policy ? policy.rotation_days : 30,
+    ticketRequired: policy?.ticket_required ?? false, allowReveal: policy?.allow_reveal ?? false, allowFiles: policy?.allow_files ?? false, rotationDays: policy ? policy.rotation_days : 30,
     rotateAfterUse: policy?.rotate_after_use ?? false, passwordLength: policy?.password_length ?? 24, requesterRoles: (policy?.requester_roles ?? []) as string[],
   });
   const set = (change: Partial<typeof form>) => setForm({ ...form, ...change });
@@ -29,6 +29,7 @@ function PolicyForm({ policy, onClose, onDone }: { policy?: any; onClose: () => 
       {form.approvalsRequired === 0 && <div className="notice warn">Everyone with a role ticked below gets access at once. It is still recorded.</div>}
       <Check label="A ticket number is required" checked={form.ticketRequired} onChange={(ticketRequired) => set({ ticketRequired })} />
       <Check label="People may see the password after approval. Without this, they can only open recorded sessions" checked={form.allowReveal} onChange={(allowReveal) => set({ allowReveal })} />
+      <Check label="People may upload and download files during a session. Every file is logged, and administrators always can" checked={form.allowFiles} onChange={(allowFiles) => set({ allowFiles })} />
       <fieldset style={{ border: 0, padding: 0, margin: 0 }} className="col">
         <legend className="small" style={{ padding: 0, marginBottom: 6 }}>Roles that may ask for these accounts</legend>
         {askers.map((r) => <Check key={r.id} label={r.name} checked={form.requesterRoles.includes(r.id)} onChange={(on) => set({ requesterRoles: on ? [...form.requesterRoles, r.id] : form.requesterRoles.filter((x) => x !== r.id) })} />)}
@@ -211,6 +212,7 @@ export function Policies() {
               <dt>Longest access</dt><dd>{minutes(p.max_minutes)}</dd>
               <dt>Ticket</dt><dd>{p.ticket_required ? 'Required' : 'Optional'}</dd>
               <dt>See the password</dt><dd>{p.allow_reveal ? 'Allowed after approval' : 'Never, sessions only'}</dd>
+              <dt>Files</dt><dd>{p.allow_files ? 'Upload and download allowed' : 'Off, except for administrators'}</dd>
               <dt>Rotation</dt><dd>{[p.rotation_days && `every ${plural(p.rotation_days, 'day')}`, p.rotate_after_use && 'after every use'].filter(Boolean).join(', and ') || 'By hand'}</dd>
               <dt>Password length</dt><dd>{p.password_length} characters</dd>
               <dt>Who may ask</dt><dd>{p.requester_role_names.join(', ') || <span className="warn">Nobody</span>}</dd>

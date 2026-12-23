@@ -302,7 +302,9 @@ function talk(guacd: { host: string; port: number }, target: string, screen: Scr
 }
 
 export async function openDesktop(
-  guacd: { host: string; port: number }, target: { address: string; port: number; host_key: string | null }, login: { username: string; secret: string }, screen: Screen, handlers: Handlers,
+  guacd: { host: string; port: number }, target: { address: string; port: number; host_key: string | null }, login: { username: string; secret: string }, screen: Screen,
+  /** The folder, as guacd knows it, that the desktop sees as a drive. */
+  drive: string | null, handlers: Handlers,
 ): Promise<Desktop> {
   if (!target.host_key) throw new HostKeyError('Confirm the certificate of this asset first.');
   const server = await scanRdp(target.address, target.port);
@@ -322,9 +324,13 @@ export async function openDesktop(
     'client-name': 'Keyridian',
     'resize-method': 'display-update',
     'disable-audio': 'true',
-    // Nothing leaves or enters the server next to the picture: no clipboard, files or printers.
+    // Next to the picture, only the drive for files goes in and out: no clipboard and no printers.
     'disable-copy': 'true',
     'disable-paste': 'true',
+    // Files go through Keyridian, which logs them, and never straight from guacd to a browser.
+    ...(drive && { 'enable-drive': 'true', 'drive-name': 'Files', 'drive-path': drive }),
+    'disable-download': 'true',
+    'disable-upload': 'true',
     'enable-font-smoothing': 'true',
     'static-channels': GUARD_CHANNEL,
   };

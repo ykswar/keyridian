@@ -1,8 +1,10 @@
 import Guacamole from 'guacamole-common-js';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import { ApiError, socketUrl } from './api.ts';
 import { duration } from './format.ts';
 import { CommandList } from './terminal.tsx';
+import type { Screen } from './terminal.tsx';
 import { Problem } from './ui.tsx';
 
 /** Carries Guacamole instructions over the same kind of socket that terminals use. */
@@ -56,7 +58,7 @@ const ALT = 0xffe9;
 const DELETE = 0xffff;
 const WINDOWS = 0xffeb;
 
-export function OwnDesktop({ requestId, onState, browser }: { requestId: string; onState: (s: { ended?: string; locked?: boolean; lockedBy?: string; id?: string; stopped?: Stopped; login?: string }) => void; browser?: boolean }) {
+export function OwnDesktop({ requestId, onState, browser, ref }: { requestId: string; onState: (s: { ended?: string; locked?: boolean; lockedBy?: string; id?: string; stopped?: Stopped; login?: string; files?: 'drive' | null }) => void; browser?: boolean; ref?: Ref<Screen> }) {
   const box = useRef<HTMLDivElement>(null);
   const client = useRef<any>(null);
   const report = useRef(onState);
@@ -76,7 +78,7 @@ export function OwnDesktop({ requestId, onState, browser }: { requestId: string;
       const c = (client.current = new Guacamole.Client(createTunnel(`/terminal?request=${requestId}&width=${el.clientWidth}&height=${el.clientHeight}`, {
         message: (m) => {
           if (m.t === 'ready') {
-            report.current({ id: m.id });
+            report.current({ id: m.id, files: m.files });
             el.focus();
           } else if (m.t === 'lock') report.current({ locked: m.v, lockedBy: m.by });
           else if (m.t === 'rule') report.current({ stopped: m });
@@ -128,16 +130,8 @@ export function OwnDesktop({ requestId, onState, browser }: { requestId: string;
     for (const key of [...keys].reverse()) client.current?.sendKeyEvent(0, key);
     box.current?.focus();
   };
-  return (
-    <>
-      <div ref={box} className="desktop tall" tabIndex={0} aria-label={browser ? 'Web application' : 'Remote desktop'} />
-      <div className="row">
-        {!browser && <><button className="btn sm" onClick={() => press(CTRL, ALT, DELETE)}>Ctrl+Alt+Del</button>
-        <button className="btn sm" onClick={() => press(WINDOWS)}>Windows key</button></>}
-        <span className="tiny muted">{browser ? 'Downloads, uploads and the clipboard of your computer are off.' : 'The clipboard and files stay on the server.'}</span>
-      </div>
-    </>
-  );
+  useImperativeHandle(ref, () => ({ focus: () => box.current?.focus(), secure: () => press(CTRL, ALT, DELETE), windows: () => press(WINDOWS) }), []);
+  return <div ref={box} className="desktop" tabIndex={0} aria-label={browser ? 'Web application' : 'Remote desktop'} />;
 }
 
 export function WatchDesktop({ sessionId, onEnd }: { sessionId: string; onEnd?: () => void }) {

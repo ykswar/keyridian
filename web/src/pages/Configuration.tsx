@@ -50,6 +50,7 @@ function Form({ initial }: { initial: Record<string, any> }) {
         <div className="grid2">
           {number('sessionIdleMinutes', 'End a session after minutes without typing', 1, 240)}
           {number('requestExpiryHours', 'Drop unanswered requests after hours', 1, 168)}
+          {number('maxFileMb', 'Largest file to upload or download, in MB', 1, 10240)}
           {number('recordingRetentionDays', 'Keep recordings for days', 0, 3650, 'Older recordings are deleted for good. 0 keeps them forever.')}
         </div>
       </section>

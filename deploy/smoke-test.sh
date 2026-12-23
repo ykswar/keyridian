@@ -24,6 +24,10 @@ call POST "/credentials/$account/rotate" | tee /dev/stderr | jq -e .ok >/dev/nul
 call POST /health/run | jq -r '.[] | "\(.id): \(.status) \(.detail)"'
 docker compose exec -T app node -e "require('net').connect(4822, 'guacd').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"
 echo "The desktop gateway answers."
+docker compose exec -T app sh -c 'mkdir -m 700 /exchange/smoke && echo up >/exchange/smoke/up'
+docker compose exec -T guacd sh -c 'umask 077; grep -q up /exchange/smoke/up && echo down >/exchange/smoke/down'
+docker compose exec -T app sh -c 'grep -q down /exchange/smoke/down && rm -r /exchange/smoke'
+echo "The app and the desktop gateway share the folder for files."
 
 web=$(call GET /archetypes | jq -r '.[] | select(.name == "Web application").id')
 shop=$(call POST /assets "{\"name\":\"demo-web\",\"archetypeId\":\"$web\",\"webUrl\":\"https://demo-web:8443/\"}" | jq -r .id)

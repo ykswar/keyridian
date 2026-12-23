@@ -1,7 +1,8 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import { api, socketUrl, useApi } from './api.ts';
 import { duration, OUTCOME, plural } from './format.ts';
 import { Problem } from './ui.tsx';
@@ -20,9 +21,19 @@ function createTerminal(box: HTMLElement, options: { input: boolean }): Terminal
   return term;
 }
 
+/** What the page around a session can do with its screen. */
+export interface Screen {
+  focus(): void;
+  /** Ctrl+Alt+Del and the Windows key, which the browser or the computer keeps for itself. */
+  secure?(): void;
+  windows?(): void;
+}
+
 /** The person's own session. Leaving the page ends it. */
-export function OwnTerminal({ requestId, onState }: { requestId: string; onState: (s: { ended?: string; locked?: boolean; lockedBy?: string; id?: string }) => void }) {
+export function OwnTerminal({ requestId, onState, ref }: { requestId: string; onState: (s: { ended?: string; locked?: boolean; lockedBy?: string; id?: string; files?: 'server' | null }) => void; ref?: Ref<Screen> }) {
   const box = useRef<HTMLDivElement>(null);
+  const own = useRef<Terminal>(undefined);
+  useImperativeHandle(ref, () => ({ focus: () => own.current?.focus() }), []);
   const report = useRef(onState);
   report.current = onState;
 
@@ -30,17 +41,17 @@ export function OwnTerminal({ requestId, onState }: { requestId: string; onState
     let socket: WebSocket | undefined;
     let term: Terminal | undefined;
     let observer: ResizeObserver | undefined;
+    let ended = false;
     // Starts a tick later, so that React's double mount in development does not open two sessions.
     const start = setTimeout(async () => {
       await document.fonts.load("14px 'IBM Plex Mono'").catch(() => {});
       if (!box.current) return;
-      term = createTerminal(box.current, { input: true });
+      term = own.current = createTerminal(box.current, { input: true });
       const fit = new FitAddon();
       term.loadAddon(fit);
       fit.fit();
       term.write('Connecting…\r\n');
       const ws = (socket = new WebSocket(socketUrl(`/terminal?request=${requestId}&cols=${term.cols}&rows=${term.rows}`)));
-      let ended = false;
       const send = (message: object) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(message));
       ws.onmessage = (e) => {
         const m = JSON.parse(e.data);
@@ -49,7 +60,7 @@ export function OwnTerminal({ requestId, onState }: { requestId: string; onState
           term!.reset();
           send({ t: 'r', c: term!.cols, r: term!.rows });
           term!.focus();
-          report.current({ id: m.id });
+          report.current({ id: m.id, files: m.files });
         } else if (m.t === 'lock') report.current({ locked: m.v, lockedBy: m.by });
         else if (m.t === 'end') {
           ended = true;
@@ -63,6 +74,7 @@ export function OwnTerminal({ requestId, onState }: { requestId: string; onState
       observer.observe(box.current);
     }, 0);
     return () => {
+      ended = true;
       clearTimeout(start);
       observer?.disconnect();
       socket?.close();
@@ -70,7 +82,7 @@ export function OwnTerminal({ requestId, onState }: { requestId: string; onState
     };
   }, [requestId]);
 
-  return <div className="term-box tall"><div ref={box} /></div>;
+  return <div className="term-box"><div ref={box} /></div>;
 }
 
 /** Live view of someone's session. It cannot type. */

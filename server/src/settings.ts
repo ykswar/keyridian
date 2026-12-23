@@ -11,6 +11,7 @@ export const settingsSchema = z.object({
   sessionIdleMinutes: z.number().int().min(1).max(240),
   requestExpiryHours: z.number().int().min(1).max(168),
   recordingRetentionDays: z.number().int().min(0).max(3650),
+  maxFileMb: z.number().int().min(1).max(10240).default(1024),
   healthIntervalMinutes: z.number().int().min(1).max(60),
 });
 export type Settings = z.infer<typeof settingsSchema>;
@@ -25,6 +26,7 @@ const DEFAULTS: Settings = {
   sessionIdleMinutes: 15,
   requestExpiryHours: 24,
   recordingRetentionDays: 90,
+  maxFileMb: 1024,
   healthIntervalMinutes: 5,
 };
 

@@ -15,7 +15,7 @@ export function csvCell(value: unknown): string {
 
 const auditFilter = z.object({
   q: z.string().trim().max(100).default(''),
-  group: z.enum(['', 'login', 'request', 'session', 'credential', 'asset', 'command', 'rule', 'enclave', 'archetype', 'policy', 'user', 'role', 'settings']).default(''),
+  group: z.enum(['', 'login', 'request', 'session', 'file', 'credential', 'asset', 'command', 'rule', 'enclave', 'archetype', 'policy', 'user', 'role', 'settings']).default(''),
   from: z.iso.datetime({ offset: true }).optional(),
   to: z.iso.datetime({ offset: true }).optional(),
   before: z.coerce.number().int().positive().optional(),

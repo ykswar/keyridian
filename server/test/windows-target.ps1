@@ -41,6 +41,12 @@ Restart-Service sshd
 $folder = "$env:RUNNER_TEMP\guacd"
 wsl --import guacd $folder $Guacd --version 1
 if ($LASTEXITCODE) { throw 'WSL did not take the guacd files.' }
+# The folder for files, as Windows and as guacd know it.
+$env:TEST_EXCHANGE = "$env:RUNNER_TEMP\exchange"
+New-Item -ItemType Directory -Force $env:TEST_EXCHANGE | Out-Null
+$env:TEST_GUACD_EXCHANGE = '/mnt/' + $env:TEST_EXCHANGE.Substring(0, 1).ToLower() + $env:TEST_EXCHANGE.Substring(2).Replace('\', '/')
+wsl -d guacd -u root -- ls -ld $env:TEST_GUACD_EXCHANGE
+if ($LASTEXITCODE) { throw 'guacd cannot see the folder for files.' }
 Start-Process wsl -ArgumentList '-d', 'guacd', '-u', 'root', '--', 'env', 'LD_LIBRARY_PATH=/opt/guacamole/lib', 'LC_ALL=C.UTF-8', 'HOME=/tmp', '/opt/guacamole/sbin/guacd', '-b', '127.0.0.1', '-L', 'debug', '-f' -WindowStyle Hidden -RedirectStandardOutput "$env:RUNNER_TEMP\guacd-out.log" -RedirectStandardError "$env:RUNNER_TEMP\guacd-err.log"
 
 foreach ($port in 3389, 4822) {

@@ -112,6 +112,12 @@ const ACCESS = `
 const VIOLATIONS = `SELECT v.* FROM (${COMMANDS}) v JOIN sessions s ON s.id = v.session_id JOIN credentials c ON c.id = s.credential_id JOIN assets a ON a.id = c.asset_id
   WHERE $6 = '' OR coalesce(a.enclave_id::text, 'none') = $6 ORDER BY v.id DESC`;
 
+const FILES = `
+  SELECT f.id, f.at, u.display_name AS person, c.username AS account, a.name AS asset, t.name AS platform, e.name AS enclave, f.direction, f.path, f.bytes, f.status, f.error, f.sha256, f.session_id
+  FROM session_files f JOIN sessions s ON s.id = f.session_id JOIN users u ON u.id = s.user_id JOIN credentials c ON c.id = s.credential_id
+    JOIN assets a ON a.id = c.asset_id JOIN archetypes t ON t.id = a.archetype_id LEFT JOIN enclaves e ON e.id = a.enclave_id
+  WHERE f.at >= $1 AND f.at < $2 AND ${IN_ENCLAVE} ORDER BY f.id DESC`;
+
 /** Reports over a period that the reader chooses. Each one also comes as a CSV file with every row. */
 export async function reportRoutes(app: FastifyInstance, ctx: Context): Promise<void> {
   const { db, audit } = ctx;
@@ -128,11 +134,13 @@ export async function reportRoutes(app: FastifyInstance, ctx: Context): Promise<
   };
   const people = (p: Period) => db.rows(PEOPLE, values(p));
   const used = (p: Period, limit: number) => db.rows(`${ACCESS} LIMIT ${limit}`, values(p));
+  const moved = (p: Period, limit: number) => db.rows(`${FILES} LIMIT ${limit}`, values(p));
   const violations = (p: Period, limit: number) => db.rows(`${VIOLATIONS} LIMIT ${limit}`, ['', 'stopped', p.from, p.to, null, p.enclave]);
 
   app.get('/api/reports/compliance', { config: { access } }, (req) => compliance(parse(period, req.query)));
   app.get('/api/reports/people', { config: { access } }, (req) => people(parse(period, req.query)));
   app.get('/api/reports/access', { config: { access } }, (req) => used(parse(period, req.query), SCREEN_ROWS));
+  app.get('/api/reports/files', { config: { access } }, (req) => moved(parse(period, req.query), SCREEN_ROWS));
   app.get('/api/reports/violations', { config: { access } }, (req) => violations(parse(period, req.query), SCREEN_ROWS));
 
   const files: Record<string, { columns: string[]; rows: (p: Period) => Promise<any[]> }> = {
@@ -148,6 +156,7 @@ export async function reportRoutes(app: FastifyInstance, ctx: Context): Promise<
       columns: ['started', 'ended', 'person', 'account', 'asset', 'platform', 'enclave', 'kind', 'minutes', 'reason', 'ticket', 'direct', 'approved_by', 'from_address', 'actions', 'violations', 'how_it_ended', 'session_id'],
       rows: async (p) => (await used(p, EXPORT_ROWS)).map((r) => ({ ...r, minutes: r.duration_ms === null ? null : Math.round(r.duration_ms / 6000) / 10 })),
     },
+    files: { columns: ['at', 'person', 'account', 'asset', 'platform', 'enclave', 'direction', 'path', 'bytes', 'status', 'error', 'sha256', 'session_id'], rows: (p) => moved(p, EXPORT_ROWS) },
     violations: { columns: COMMAND_COLUMNS, rows: (p) => violations(p, EXPORT_ROWS) },
   };
   const send = async (user: User, reply: FastifyReply, name: string, p: Period) => {

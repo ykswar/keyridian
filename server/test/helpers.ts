@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import pg from 'pg';
 import WebSocket from 'ws';
 import { buildApp } from '../src/app.ts';
@@ -35,6 +35,8 @@ export async function startServer(overrides: Partial<Config> = {}) {
     url.pathname = `/${name}`;
     databaseUrl = url.href;
   }
+  // A folder of its own, because a start clears what is in there.
+  const dir = mkdtempSync(join(process.env.TEST_EXCHANGE ?? tmpdir(), 'keyridian-files-'));
   const config: Config = {
     databaseUrl,
     masterKey: randomBytes(32),
@@ -49,6 +51,7 @@ export async function startServer(overrides: Partial<Config> = {}) {
     logLevel: 'silent',
     guacd: process.env.TEST_GUACD ? { host: '127.0.0.1', port: Number(process.env.TEST_GUACD) } : null,
     browser: process.env.TEST_BROWSER ? { host: '127.0.0.1', port: Number(process.env.TEST_BROWSER) } : null,
+    exchange: { dir, guacd: process.env.TEST_GUACD_EXCHANGE ? `${process.env.TEST_GUACD_EXCHANGE}/${basename(dir)}` : dir },
     ...overrides,
   };
   const { app, ctx } = await buildApp(config);
@@ -93,6 +96,17 @@ export class Client {
     return res.body;
   }
 
+  /** Uploads to a live session, as the files panel does. */
+  async upload(session: string, folder: string, name: string, data: string | Buffer, replace = false): Promise<{ status: number; body: any }> {
+    const res = await fetch(`http://${this.base}/api/sessions/${session}/files/content?${new URLSearchParams({ folder, name, replace: replace ? '1' : '0' })}`, {
+      method: 'PUT', headers: { cookie: this.cookie, 'x-forwarded-for': this.ip, 'x-keyridian': '1', 'content-type': 'application/octet-stream' }, body: data as any,
+    });
+    return { status: res.status, body: await res.json() };
+  }
+
+  files = (session: string, path = '') => this.ok('GET', `/api/sessions/${session}/files?${new URLSearchParams({ path })}`);
+  download = (session: string, path: string) => this.call('GET', `/api/sessions/${session}/files/content?${new URLSearchParams({ path })}`);
+
   async setup(): Promise<this> {
     await this.ok('POST', '/api/auth/setup', { token: 'setup-token-for-tests', username: 'admin', name: 'Ada Admin', password: 'correct horse battery' });
     return this;
@@ -134,7 +148,7 @@ export class Socket {
     return this.messages.find((m) => m.t === 'end')?.reason;
   }
 
-  get ready(): { id: string } | undefined {
+  get ready(): { id: string; files: 'drive' | 'server' | null } | undefined {
     return this.messages.find((m) => m.t === 'ready');
   }
 }

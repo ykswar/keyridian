@@ -31,7 +31,8 @@ jobs:
       - run: sudo server/test/targets.sh
       - run: sudo apt-get update -q && sudo apt-get install -y -q xrdp xorgxrdp xterm
       - run: sudo server/test/rdp-target.sh
-      - run: docker run -d --name guacd --network host guacamole/guacd:1.6.0
+      # It runs as the user of the tests, because both work in the folder for files.
+      - run: mkdir /tmp/exchange && docker run -d --name guacd --network host --user "$(id -u)" -e HOME=/tmp -v /tmp/exchange:/tmp/exchange guacamole/guacd:1.6.0
       - name: Start the browser service as compose.yaml does
         run: |
           docker build -q -t browser browser
@@ -41,6 +42,7 @@ jobs:
         env:
           TEST_GUACD: '4822'
           TEST_BROWSER: '4823'
+          TEST_EXCHANGE: /tmp/exchange
       - if: failure()
         run: docker logs guacd; docker logs browser
       - run: npm audit --omit=dev --audit-level=high

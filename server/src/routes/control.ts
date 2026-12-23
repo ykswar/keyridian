@@ -20,6 +20,7 @@ const policyBody = z.object({
   maxMinutes: z.number().int().min(5).max(1440),
   ticketRequired: z.boolean(),
   allowReveal: z.boolean(),
+  allowFiles: z.boolean().default(false),
   rotationDays: z.number().int().min(1).max(365).nullable(),
   rotateAfterUse: z.boolean(),
   passwordLength: z.number().int().min(12).max(128),
@@ -57,7 +58,7 @@ export async function controlRoutes(app: FastifyInstance, ctx: Context): Promise
 
   const savePolicy = async (user: User, id: string | null, body: unknown) => {
     const b = parse(policyBody, body);
-    const values = [b.name, b.description, b.approvalsRequired, b.maxMinutes, b.ticketRequired, b.allowReveal, b.rotationDays, b.rotateAfterUse, b.passwordLength, [...new Set(b.requesterRoles)]];
+    const values = [b.name, b.description, b.approvalsRequired, b.maxMinutes, b.ticketRequired, b.allowReveal, b.rotationDays, b.rotateAfterUse, b.passwordLength, [...new Set(b.requesterRoles)], b.allowFiles];
     return db
       .tx(async (client) => {
         const known = await client.query('SELECT 1 FROM roles WHERE id = ANY($1)', [values[9]]);
@@ -68,7 +69,7 @@ export async function controlRoutes(app: FastifyInstance, ctx: Context): Promise
           if (!old) throw notFound('Policy');
           await client.query(
             `UPDATE policies SET name=$1, description=$2, approvals_required=$3, max_minutes=$4, ticket_required=$5, allow_reveal=$6, rotation_days=$7,
-               rotate_after_use=$8, password_length=$9, requester_roles=$10 WHERE id=$11`,
+               rotate_after_use=$8, password_length=$9, requester_roles=$10, allow_files=$11 WHERE id=$12`,
             [...values, id],
           );
           if (old.rotation_days !== b.rotationDays) {
@@ -77,8 +78,8 @@ export async function controlRoutes(app: FastifyInstance, ctx: Context): Promise
         } else {
           policyId = (
             await client.query(
-              `INSERT INTO policies (name, description, approvals_required, max_minutes, ticket_required, allow_reveal, rotation_days, rotate_after_use, password_length, requester_roles)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+              `INSERT INTO policies (name, description, approvals_required, max_minutes, ticket_required, allow_reveal, rotation_days, rotate_after_use, password_length, requester_roles, allow_files)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
               values,
             )
           ).rows[0].id;

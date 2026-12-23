@@ -14,4 +14,4 @@ mkdir -p "$dir" /run/sshd
 [ -f "$dir/pid" ] && kill "$(cat "$dir/pid")" 2>/dev/null || true
 sleep 0.3
 /usr/sbin/sshd -f /dev/null -p 2222 -h "$dir/host_key" -o PidFile="$dir/pid" -o UsePAM=yes \
-  -o PasswordAuthentication=yes -o ListenAddress=127.0.0.1 -o MaxStartups=100 -E "$dir/log"
+  -o PasswordAuthentication=yes -o Subsystem="sftp internal-sftp" -o ListenAddress=127.0.0.1 -o MaxStartups=100 -E "$dir/log"

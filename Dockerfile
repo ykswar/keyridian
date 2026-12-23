@@ -15,7 +15,7 @@ COPY package.json package-lock.json ./
 COPY server/package.json server/
 COPY web/package.json web/
 COPY browser/package.json browser/
-RUN npm ci --omit=dev --workspace server --no-audit --no-fund && mkdir /data && chown node:node /data
+RUN npm ci --omit=dev --workspace server --no-audit --no-fund && mkdir /data /exchange && chown node:node /data /exchange && chmod 700 /exchange
 COPY server/src server/src
 COPY server/migrations server/migrations
 COPY server/guard server/guard
