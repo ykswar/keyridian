@@ -4,7 +4,8 @@ import { api, useApi } from '../api.ts';
 import { when } from '../format.ts';
 import { Check, Chips, Confirm, Empty, Field, Figures, FormDialog, PageHead, Problem, useAction, useMe } from '../ui.tsx';
 
-const MANAGER_HINT = 'Manager account: Keyridian uses it to change the passwords of the other accounts on this asset. It must be root or have sudo rights for chpasswd.';
+const managerHint = (type: string) => `Manager account: Keyridian uses it to change the passwords of the other accounts on this asset. It must be ${type === 'windows' ? 'a local administrator' : 'root or have sudo rights for chpasswd'}.`;
+const hasManager = (type: string, protocol: string) => protocol === 'ssh' || type === 'windows';
 
 function SecretField({ kind, value, onChange, required = true }: { kind: string; value: string; onChange: (v: string) => void; required?: boolean }) {
   return kind === 'ssh_key' ? (
@@ -28,7 +29,7 @@ function AddAccount({ onClose, onDone }: { onClose: () => void; onDone: () => vo
           {assets?.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         </select>
       </Field>
-      <Field label="Username on the asset"><input className="input" required autoComplete="off" value={form.username} onChange={(e) => set({ username: e.target.value })} /></Field>
+      <Field label="Username on the asset" hint={asset?.type === 'windows' ? 'A local account by its name, a domain account as DOMAIN\\name.' : asset?.type === 'web' ? 'What goes into the username field of the sign-in page. Keyridian changes these passwords only when you do it by hand.' : undefined}><input className="input" required autoComplete="off" value={form.username} onChange={(e) => set({ username: e.target.value })} /></Field>
       {asset?.protocol === 'ssh' && <Chips label="Signs in with" value={form.kind} options={[['password', 'Password'], ['ssh_key', 'SSH key']]} onChange={(kind) => set({ kind, secret: '' })} />}
       <SecretField kind={form.kind} value={form.secret} onChange={(secret) => set({ secret })} />
       <Field label="Policy">
@@ -37,7 +38,7 @@ function AddAccount({ onClose, onDone }: { onClose: () => void; onDone: () => vo
           {policies?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </Field>
-      {asset?.protocol === 'ssh' && <Check label={MANAGER_HINT} checked={form.isManager} onChange={(isManager) => set({ isManager })} />}
+      {asset && hasManager(asset.type, asset.protocol) && <Check label={managerHint(asset.type)} checked={form.isManager} onChange={(isManager) => set({ isManager })} />}
     </FormDialog>
   );
 }
@@ -53,7 +54,7 @@ function ChangeAccount({ account, onClose, onDone }: { account: any; onClose: ()
       <Field label="Policy">
         <select className="input" value={policyId} onChange={(e) => setPolicyId(e.target.value)}>{policies?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
       </Field>
-      {account.protocol === 'ssh' && <Check label={MANAGER_HINT} checked={isManager} onChange={setManager} />}
+      {hasManager(account.asset_type, account.protocol) && <Check label={managerHint(account.asset_type)} checked={isManager} onChange={setManager} />}
       <Check label="Replace what is stored in the vault, because it was changed on the server by hand" checked={replace} onChange={setReplace} />
       {replace && <SecretField kind={account.kind} value={secret} onChange={setSecret} />}
     </FormDialog>
@@ -62,7 +63,7 @@ function ChangeAccount({ account, onClose, onDone }: { account: any; onClose: ()
 
 function RotationState({ c }: { c: any }) {
   if (c.rotating) return <span className="warn">Rotating now</span>;
-  if (!c.rotatable) return <span className="muted">By hand</span>;
+  if (!c.rotatable) return <><span className="muted">By hand</span>{c.asset_type === 'windows' && <div className="muted tiny">{c.protocol === 'rdp' && !c.rotation_port ? 'Rotation is off for this asset' : 'Domain account'}</div>}{c.asset_type === 'web' && <div className="muted tiny">Web application</div>}</>;
   if (c.rotation_state === 'failed') return <><span className="bad">Failed, nothing was changed</span><div className="muted tiny">{c.rotation_error}</div></>;
   if (c.rotation_state === 'uncertain') return <><span className="bad">Failed, needs a look</span><div className="muted tiny">{c.rotation_error}. Both the old and the new password are kept.</div></>;
   return <>{when(c.last_rotated_at, 'Not yet')}</>;
@@ -115,11 +116,11 @@ export function Credentials() {
                     <td>{c.rotatable ? when(c.next_rotation_at, 'No schedule') : ''}</td>
                     <td className="actions">
                       {manage && <>
-                        <button className="link" disabled={action.busy} onClick={() => act(async () => {
+                        {c.protocol !== 'web' && <button className="link" disabled={action.busy} onClick={() => act(async () => {
                           const r = await api('POST', `/credentials/${c.id}/test`);
                           if (r.state !== 'ok') throw new Error(`${c.username} on ${c.asset}: ${r.message}`);
                           return `${c.username} on ${c.asset}: the stored ${c.kind === 'ssh_key' ? 'key' : 'password'} works.`;
-                        })}>Test</button>
+                        })}>Test</button>}
                         {c.rotatable && <button className="link" disabled={action.busy || c.rotating} onClick={() => act(async () => {
                           const r = await api('POST', `/credentials/${c.id}/rotate`);
                           if (!r.ok) throw new Error(`${c.username} on ${c.asset}: ${r.error}`);

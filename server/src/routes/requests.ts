@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { can } from '../auth.ts';
 import type { Context } from '../context.ts';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
+import { SESSION_PROTOCOLS } from '../gateway.ts';
 import { secretContext } from '../rotation.ts';
 import { idParam, parse, required, text, uuid } from './validate.ts';
 
@@ -25,7 +26,7 @@ export async function requestRoutes(app: FastifyInstance, ctx: Context): Promise
   /** Accounts this person's role may ask for, with the rules that will apply. */
   app.get('/api/requests/options', { config: { access: 'requests.create' } }, async (req) =>
     db.rows(
-      `SELECT c.id, c.username AS account, c.kind, a.name AS asset, a.type AS asset_type, a.protocol, a.host_key IS NOT NULL AS host_key_confirmed,
+      `SELECT c.id, c.username AS account, c.kind, a.name AS asset, a.type AS asset_type, a.protocol, (a.host_key IS NOT NULL OR a.web_trusted OR a.web_url LIKE 'http:%') IS TRUE AS host_key_confirmed,
               p.name AS policy, p.approvals_required, p.max_minutes, p.ticket_required, p.allow_reveal
        FROM credentials c JOIN assets a ON a.id = c.asset_id JOIN policies p ON p.id = c.policy_id
        WHERE $1 = ANY(p.requester_roles) ORDER BY a.name, c.username`,
@@ -49,7 +50,7 @@ export async function requestRoutes(app: FastifyInstance, ctx: Context): Promise
       if (body.minutes > target.max_minutes) throw badRequest(`The ${target.name} policy allows at most ${target.max_minutes} minutes.`);
       if (target.ticket_required && !body.ticket) throw badRequest(`The ${target.name} policy needs a ticket number.`);
       if (body.mode === 'reveal' && !target.allow_reveal) throw badRequest(`The ${target.name} policy does not allow showing the password.`);
-      if (body.mode === 'session' && !['ssh', 'rdp'].includes(target.protocol)) throw badRequest('Sessions open on SSH and RDP assets only.');
+      if (body.mode === 'session' && !SESSION_PROTOCOLS.includes(target.protocol)) throw badRequest('Sessions open on SSH, RDP and web assets only.');
       const auto = target.approvals_required === 0;
       const row = (
         await client.query(

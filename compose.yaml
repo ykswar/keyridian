@@ -31,6 +31,7 @@ services:
       # Only Caddy can reach this port, and it sets the client address itself.
       KEYRIDIAN_TRUST_PROXY: 'true'
       KEYRIDIAN_GUACD: guacd:4822
+      KEYRIDIAN_BROWSER: browser-control:4823
     volumes:
       - data:/data
     networks: [internal, desktop, default]
@@ -48,6 +49,28 @@ services:
     tmpfs: [/tmp, /home/guacd]
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']
+
+  # Opens web applications in Chromium, one browser per session. Only the app and guacd may reach it.
+  # It has its own way out, so that no page can get at guacd or the app.
+  browser:
+    build: browser
+    image: keyridian-browser:local
+    restart: unless-stopped
+    init: true
+    environment:
+      KEYRIDIAN_BROWSER_LISTEN: browser-control:4823
+      # Each session takes 300 to 500 MB of memory.
+      KEYRIDIAN_BROWSER_MAX: ${KEYRIDIAN_BROWSER_MAX:-10}
+    networks:
+      desktop:
+        aliases: [browser-control]
+      browsing:
+    read_only: true
+    tmpfs: ['/tmp:mode=1777']
+    shm_size: 1gb
+    cap_drop: [ALL]
+    # Docker's default rules, and what Chromium needs to put each page in a sandbox.
+    security_opt: ['no-new-privileges:true', 'seccomp=./browser/seccomp.json']
 
   web:
     image: caddy:2-alpine
@@ -69,12 +92,20 @@ services:
     build: deploy/demo-server
     restart: unless-stopped
 
+  # And a web application to practise on.
+  demo-web:
+    profiles: [demo]
+    build: deploy/demo-web
+    restart: unless-stopped
+    networks: [default, browsing]
+
 networks:
   internal:
     internal: true
   desktop:
     internal: true
   outbound:
+  browsing:
 
 volumes:
   db:

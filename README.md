@@ -1,6 +1,6 @@
 # Keyridian
 
-Privileged access management: a vault for admin accounts, approval before use, recorded SSH and RDP sessions, automatic password rotation and a tamper-evident audit log.
+Privileged access management: a vault for admin accounts, approval before use, recorded SSH, RDP and web application sessions, automatic password rotation and a tamper-evident audit log.
 
 **Status: early version.** It has automated tests but no independent security review. Do not store production passwords in it yet.
 
@@ -10,20 +10,20 @@ Privileged access management: a vault for admin accounts, approval before use, r
 |---|---|
 | Dashboard | Live sessions with a live view, approvals, rotation status, latest audit entries |
 | Requests | Ask for time-limited access, approve or deny (up to three approvers, never your own request), revoke |
-| Records | Watch, lock and end live SSH and RDP sessions, replay encrypted recordings, list of the commands typed |
-| Assets | Onboard servers, group them in enclaves (server groups) and archetypes (platforms), check whether they answer, confirm SSH host keys and RDP certificates |
-| Credentials | Encrypted vault for passwords and SSH keys, rotation for Linux and PostgreSQL |
-| Policies | Approvals, longest access, tickets, rotation schedule, who may ask, and command rules, for Linux and Windows, that block a command or program, suspend or end the session |
+| Records | Watch, lock and end live sessions, replay encrypted recordings, list of the commands typed and pages opened |
+| Assets | Onboard Linux, Windows, databases, network devices, anything with SSH, and web applications, group them in enclaves (server groups) and archetypes (platforms), check whether they answer, confirm SSH host keys and RDP certificates |
+| Credentials | Encrypted vault for passwords and SSH keys, rotation for Linux, PostgreSQL and local Windows accounts |
+| Policies | Approvals, longest access, tickets, rotation schedule, who may ask, and command rules, for Linux, Windows and web applications, that block a command, program or page, suspend or end the session |
 | Violation Center | Only the commands that a command rule stopped, and the Windows programs it closed: who, where, which rule and what happened, with replay, unlock and CSV export |
 | Users & Roles | People, built-in and custom roles, two-step sign-in (TOTP) |
 | Healthcheck | Real checks of every connection between modules, with 24 hours of history |
-| Reporting | Searchable audit log, tamper check, command log, user matrix (who may ask for what), CSV export, usage and rotation reports |
+| Reporting | Reports over a period you choose, per enclave: password rotation (done, failed or not done, and why), all users with what they can reach, access to targets, violations, usage. Also the user matrix, activity log, audit log and tamper check. CSV export and printing to PDF |
 | Configuration | Sign-in rules, session limits, recording retention |
 
 ## What does not work yet
 
-- Windows password rotation.
-- Rotation of SSH keys, network devices and databases other than PostgreSQL.
+- Rotation of Active Directory accounts.
+- Rotation of SSH keys, web applications, network devices and databases other than PostgreSQL.
 - Directory sign-in (LDAP, Active Directory, SSO).
 - Notifications by email or chat.
 - Changing the master key, and running more than one copy of the app.
@@ -56,6 +56,35 @@ RDP runs through [guacd](https://guacamole.apache.org/), a separate container th
 
 The automated tests use xrdp (TLS), and Windows Server 2022 and 2025 (NLA).
 
+## Web applications
+
+A web application opens in Chromium on the Keyridian server, in a container of its own ([browser/](browser)), and people see its screen. Keyridian types the username and password from the vault, and nobody can use the page until that is done, so the password never reaches the person's own computer. The whole session is recorded like a desktop.
+
+- **Signing in**: Keyridian finds the usual forms by itself, also when the password is asked on a second page, and the sign-in window of the browser itself (HTTP authentication). For other forms, give the CSS selectors under Assets. A second factor is typed by the person.
+- **Certificate**: one from a public authority is accepted. Any other has to be confirmed once, like an RDP certificate.
+- **Hosts**: a session reaches the host of the application, and the other hosts that an administrator lists. Hosts that were refused show under Assets, so that they can be allowed.
+- **Log**: every page that opens, and everything a page sends (POST, PUT, PATCH, DELETE), is written down before it goes out. The part of an address after `?` is left out, because it can hold tokens and personal data; what is in a form is not logged either. WebSocket messages are not in the log.
+- **Rules**: `/admin/` keeps pages with that in the address shut, `DELETE /users` only stops removing. Block, suspend and terminate work as elsewhere. An application that changes its address without loading a page is taken back right after. Rules look at addresses, so for a hard limit also restrict the account in the application.
+- Downloads, uploads, printing, the clipboard and developer tools are off.
+- Passwords of web applications are not rotated, because every application changes them in its own way.
+
+Each open session takes 300 to 500 MB of memory. `KEYRIDIAN_BROWSER_MAX` in `.env` sets how many there can be (10 unless set).
+
+## Password rotation on Windows
+
+Passwords of local Windows accounts change over SSH, with the OpenSSH server that Microsoft ships with Windows Server 2019 and newer. Sessions keep using RDP. For each server:
+
+1. Download [server/guard/keyridian-rotation.ps1](server/guard/keyridian-rotation.ps1) under Assets, **Rotation setup**, and run it as administrator: `powershell -ExecutionPolicy Bypass -File .\keyridian-rotation.ps1 -KeyridianAddress <IP of Keyridian>`. It installs the SSH server if needed and opens port 22 for that address only.
+2. Turn on rotation for the asset, and confirm the SSH key that the script printed.
+3. Make one local administrator the manager account under Credentials. It sets the passwords of the other accounts. Without a manager, each account changes its own password, and has to be allowed to sign in over SSH (on Windows Server 2025: the group OpenSSH Users, see `-Account` in the script).
+
+As everywhere, the old password stays in the vault until a check with the new one worked. Good to know:
+
+- A Windows service, scheduled task or program that signs in with a rotated account stops working until it gets the new password. Leave such accounts on a policy without rotation.
+- When a manager sets a password, Windows drops what that account encrypted for itself, such as EFS files and saved passwords.
+- Turning rotation on starts the schedule from that moment. Nothing changes right away.
+- Domain accounts (`DOMAIN\name`) do not rotate, and a domain controller is refused, because it has no local accounts.
+
 ## Rules on Windows
 
 RDP carries only a picture, so Keyridian cannot see from outside which program someone opens. For that, a small script runs on the Windows server: Windows Guard ([server/guard/keyridian-guard.ps1](server/guard/keyridian-guard.ps1)). Download it under Assets, and run it once on each server as administrator:
@@ -85,4 +114,4 @@ export KEYRIDIAN_PUBLIC_URL=http://localhost:5173
 npm run dev:server   # and in a second terminal: npm run dev:web
 ```
 
-Tests run against a real PostgreSQL and a real SSH server. `server/test/targets.sh` sets up the SSH side: it creates Linux accounts, so run it as root on a disposable machine. Then `npm test`. For the RDP tests, also run `server/test/rdp-target.sh`, start guacd 1.6 and set `TEST_GUACD=4822`.
+Tests run against a real PostgreSQL and a real SSH server. `server/test/targets.sh` sets up the SSH side: it creates Linux accounts, so run it as root on a disposable machine. Then `npm test`. For the RDP tests, also run `server/test/rdp-target.sh`, start guacd 1.6 and set `TEST_GUACD=4822`. For web applications, also start the browser service (see [ci.yml](.github/workflows/ci.yml)) and set `TEST_BROWSER=4823`.

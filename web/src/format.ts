@@ -12,6 +12,16 @@ export function when(value: string | null | undefined, empty = 'Never'): string 
   return `${name}, ${time.format(date)}`;
 }
 
+/** A day as date fields write it, such as 2026-12-23, in local time. */
+export const isoDay = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+/** Midnight at the start of such a day, or some days later. */
+export function startOf(isoDate: string, daysLater = 0): Date {
+  const date = new Date(`${isoDate}T00:00`);
+  date.setDate(date.getDate() + daysLater);
+  return date;
+}
+
 export function minutes(n: number): string {
   const h = Math.floor(n / 60);
   const m = n % 60;
@@ -31,8 +41,8 @@ export function duration(ms: number | null): string {
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
-export const TYPE: Record<string, string> = { linux: 'Linux', windows: 'Windows', database: 'Database', network: 'Network' };
-export const PROTOCOL: Record<string, string> = { ssh: 'SSH', rdp: 'RDP', postgres: 'PostgreSQL' };
+export const TYPE: Record<string, string> = { linux: 'Linux', windows: 'Windows', database: 'Database', network: 'Network', web: 'Web application' };
+export const PROTOCOL: Record<string, string> = { ssh: 'SSH', rdp: 'RDP', postgres: 'PostgreSQL', web: 'Browser' };
 
 export const OUTCOME: Record<string, string> = { run: 'Ran', block: 'Blocked', suspend: 'Suspended the session', terminate: 'Ended the session' };
 
@@ -52,6 +62,7 @@ const ACTIONS: Record<string, string> = {
   'session.started': 'Started a recorded session',
   'session.ended': 'Session ended',
   'session.failed': 'Session could not start',
+  'session.login_failed': 'Automatic sign-in to a web application failed',
   'session.watched': 'Watched a live session',
   'session.replayed': 'Replayed a recording',
   'session.locked': 'Locked session input',
@@ -98,6 +109,7 @@ const ACTIONS: Record<string, string> = {
   'role.removed': 'Removed a role',
   'settings.changed': 'Changed settings',
   'recordings.purged': 'Removed old recordings',
+  'report.exported': 'Exported a report',
   'audit.exported': 'Exported the audit log',
 };
 export const actionLabel = (action: string) => ACTIONS[action] ?? action;

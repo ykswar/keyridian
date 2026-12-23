@@ -1,16 +1,18 @@
 import headless from '@xterm/headless';
 import type { Terminal as HeadlessTerminal } from '@xterm/headless';
 import type { Db } from './db.ts';
+import { pageMatches } from './web.ts';
 
 export type RuleAction = 'block' | 'suspend' | 'terminate';
-export type AssetType = 'linux' | 'windows' | 'database' | 'network';
+export type AssetType = 'linux' | 'windows' | 'database' | 'network' | 'web';
 
 export interface CommandRule {
   id: string;
   name: string;
-  /** 'window' looks at window titles on a Windows desktop, the others at commands. */
-  kind: 'command' | 'contains' | 'window';
-  platform: 'any' | 'linux' | 'windows';
+  /** 'window' looks at window titles on a Windows desktop, 'page' at addresses in a web application, the others at commands. */
+  kind: 'command' | 'contains' | 'window' | 'page';
+  /** 'any' stands for everything but web applications, which have no commands. */
+  platform: 'any' | 'linux' | 'windows' | 'web';
   patterns: string[];
   action: RuleAction;
   note: string;
@@ -167,6 +169,7 @@ function matchesCommand(pattern: string[], words: string[], type: AssetType): bo
 export function ruleMatches(rule: Pick<CommandRule, 'kind' | 'patterns'>, line: string, type: AssetType): boolean {
   if (rule.kind === 'contains') return rule.patterns.some((p) => line.toLowerCase().includes(p.toLowerCase()));
   if (rule.kind === 'window') return false;
+  if (rule.kind === 'page') return rule.patterns.some((p) => pageMatches(p, line));
   const commands = commandsIn(line, type);
   return rule.patterns.some((p) => commands.some((words) => matchesCommand(p.trim().split(/\s+/), words, type)));
 }
@@ -193,7 +196,7 @@ export class CommandRules {
   find(lines: string[], scope: Scope, title = ''): CommandRule | null {
     let strictest: CommandRule | null = null;
     for (const rule of this.#rules) {
-      if (rule.platform !== 'any' && rule.platform !== scope.type) continue;
+      if (rule.platform === 'any' ? scope.type === 'web' : rule.platform !== scope.type) continue;
       if (rule.enclave_ids.length && !(scope.enclaveId && rule.enclave_ids.includes(scope.enclaveId))) continue;
       if (rule.archetype_ids.length && !rule.archetype_ids.includes(scope.archetypeId)) continue;
       if (strictest && STRENGTH[rule.action] <= STRENGTH[strictest.action]) continue;

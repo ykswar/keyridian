@@ -84,6 +84,35 @@ test('a half finished rotation is recovered', async () => {
   assert.equal((await admin.ok('POST', `/api/credentials/${id}/test`)).state, 'ok');
 });
 
+test('Windows rotation is off until it is turned on, and then starts its schedule from that moment', async () => {
+  const { id } = await admin.asset('Windows', { name: 'win-1', address: '127.0.0.1', port: 1 });
+  const add = async (username: string) => (await admin.ok('POST', '/api/credentials', { assetId: id, username, kind: 'password', secret: 'x', policyId })).id;
+  const [local, dotted, domain, upn] = [await add('svc'), await add('.\\svc2'), await add('CORP\\svc'), await add('svc@corp.example')];
+  const { db } = server.ctx;
+  await db.pool.query("UPDATE credentials SET next_rotation_at = now() - interval '1 day' WHERE asset_id = $1", [id]);
+  assert.equal((await credential(local)).rotatable, false);
+  assert.equal((await admin.call('POST', `/api/credentials/${local}/rotate`)).status, 409);
+
+  const { archetype_id: archetypeId } = (await admin.ok('GET', '/api/assets')).find((a: any) => a.id === id);
+  const change = (more: object) => admin.ok('PUT', `/api/assets/${id}`, { name: 'win-1', address: '127.0.0.1', port: 1, archetypeId, ...more });
+  await change({ rotationPort: 2222 });
+  assert.deepEqual(await Promise.all([local, dotted, domain, upn].map(async (c) => (await credential(c)).rotatable)), [true, true, false, false]);
+  assert.ok(new Date((await credential(local)).next_rotation_at) > new Date(Date.now() + 86_400_000));
+
+  const asset = async () => (await admin.ok('GET', '/api/assets')).find((a: any) => a.id === id);
+  assert.equal((await asset()).rotationKeyState, 'confirm');
+  assert.match((await admin.ok('POST', `/api/credentials/${local}/rotate`)).error, /Confirm the SSH key/);
+  assert.equal((await admin.call('POST', `/api/assets/${id}/confirm-rotation-key`, { fingerprint: 'SHA256:other' })).status, 409);
+  await admin.ok('POST', `/api/assets/${id}/confirm-rotation-key`, { fingerprint: (await asset()).seenRotationKey });
+  assert.equal((await asset()).rotationKeyState, 'confirmed');
+  // Left out: stays. A new address is a new server.
+  await change({ notes: 'x' });
+  assert.equal((await asset()).rotationKeyState, 'confirmed');
+  await change({ address: 'localhost' });
+  assert.equal((await asset()).rotationKeyState, 'confirm');
+  assert.ok(!('rotation_key' in (await asset())));
+});
+
 test('a PostgreSQL password rotates and the server never sees it in clear text', async () => {
   const role = `kr_dba_${Date.now()}`;
   await adminQuery(`CREATE ROLE ${role} LOGIN PASSWORD 'Db-start-1'`);

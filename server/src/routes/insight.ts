@@ -34,7 +34,7 @@ const commandFilter = z.object({
   before: z.coerce.number().int().positive().optional(),
 });
 
-const COMMANDS = `
+export const COMMANDS = `
   SELECT x.id, x.at, u.display_name AS person, c.username AS account, a.name AS asset, e.name AS enclave, t.name AS archetype, x.command, x.outcome, x.rule, x.session_id, x.offset_ms, s.ended_at IS NOT NULL AS ended, s.kind
   FROM session_commands x JOIN sessions s ON s.id = x.session_id JOIN users u ON u.id = s.user_id JOIN credentials c ON c.id = s.credential_id
     JOIN assets a ON a.id = c.asset_id JOIN archetypes t ON t.id = a.archetype_id LEFT JOIN enclaves e ON e.id = a.enclave_id
@@ -44,7 +44,7 @@ const COMMANDS = `
   ORDER BY x.id DESC`;
 
 /** Who may ask for which account: the same rule that the request form applies. */
-const MATRIX = `
+export const MATRIX = `
   FROM users u JOIN roles r ON r.id = u.role_id JOIN policies p ON r.id = ANY(p.requester_roles) JOIN credentials c ON c.policy_id = p.id
     JOIN assets a ON a.id = c.asset_id JOIN archetypes t ON t.id = a.archetype_id LEFT JOIN enclaves e ON e.id = a.enclave_id
   WHERE u.active AND 'requests.create' = ANY(r.permissions)`;
@@ -52,9 +52,9 @@ const OPEN_NOW = `EXISTS (SELECT 1 FROM requests q WHERE q.requester_id = u.id A
 const MATRIX_ROW = `u.display_name AS person, u.username, r.name AS role, coalesce(e.name, '') AS enclave, t.name AS archetype, a.name AS asset, c.username AS account, p.name AS policy,
   p.approvals_required AS approvals, ${OPEN_NOW} AS open_now, (SELECT max(s.started_at) FROM sessions s WHERE s.user_id = u.id AND s.credential_id = c.id) AS last_session`;
 
-const sheet = (columns: string[], rows: any[]) => [columns, ...rows.map((r) => columns.map((c) => r[c]))].map((line) => line.map(csvCell).join(',')).join('\r\n');
-const COMMAND_COLUMNS = ['at', 'person', 'account', 'asset', 'enclave', 'archetype', 'command', 'outcome', 'rule', 'session_id'];
-const EXPORT_ROWS = 100_000;
+export const sheet = (columns: string[], rows: any[]) => [columns, ...rows.map((r) => columns.map((c) => r[c]))].map((line) => line.map(csvCell).join(',')).join('\r\n');
+export const COMMAND_COLUMNS = ['at', 'person', 'account', 'asset', 'enclave', 'archetype', 'command', 'outcome', 'rule', 'session_id'];
+export const EXPORT_ROWS = 100_000;
 
 export async function insightRoutes(app: FastifyInstance, ctx: Context): Promise<void> {
   const { db, audit, health, gateway } = ctx;
@@ -168,43 +168,4 @@ export async function insightRoutes(app: FastifyInstance, ctx: Context): Promise
     download(req.user, reply, 'matrix', ['person', 'username', 'role', 'enclave', 'archetype', 'asset', 'account', 'policy', 'approvals', 'open_now', 'last_session'],
       await db.rows(`SELECT ${MATRIX_ROW} ${MATRIX} ORDER BY person, enclave, asset, account LIMIT ${EXPORT_ROWS}`)),
   );
-
-  app.get('/api/reports', { config: { access: 'reports.view' } }, async (req) => {
-    const { days } = parse(z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }), req.query);
-    const [requests, sessions, people, accounts, rotation, unused, stopped] = await Promise.all([
-      db.rows("SELECT status, count(*) AS n FROM requests WHERE created_at > now() - make_interval(days => $1) GROUP BY status", [days]),
-      db.one("SELECT count(*) AS n, coalesce(sum(duration_ms), 0)::bigint AS ms FROM sessions WHERE started_at > now() - make_interval(days => $1)", [days]),
-      db.rows(
-        `SELECT u.display_name AS name, r.name AS role, count(q.id) AS requests, count(q.id) FILTER (WHERE q.status = 'denied') AS denied,
-                (SELECT count(*) FROM sessions s WHERE s.user_id = u.id AND s.started_at > now() - make_interval(days => $1)) AS sessions
-         FROM users u JOIN roles r ON r.id = u.role_id JOIN requests q ON q.requester_id = u.id AND q.created_at > now() - make_interval(days => $1)
-         GROUP BY u.id, r.name ORDER BY requests DESC, 1 LIMIT 20`,
-        [days],
-      ),
-      db.rows(
-        `SELECT c.username || ' on ' || a.name AS name, p.name AS policy, count(q.id) AS requests, count(DISTINCT q.requester_id) AS people
-         FROM requests q JOIN credentials c ON c.id = q.credential_id JOIN assets a ON a.id = c.asset_id JOIN policies p ON p.id = c.policy_id
-         WHERE q.created_at > now() - make_interval(days => $1) GROUP BY c.id, a.name, p.name ORDER BY requests DESC, 1 LIMIT 20`,
-        [days],
-      ),
-      db.rows(
-        `SELECT p.name AS policy, p.rotation_days, count(c.id) AS accounts, count(c.id) FILTER (WHERE NOT ${ROTATABLE} OR p.rotation_days IS NULL) AS manual,
-                count(c.id) FILTER (WHERE ${ROTATABLE} AND p.rotation_days IS NOT NULL AND coalesce(c.last_rotated_at, c.created_at) >= now() - make_interval(days => p.rotation_days)) AS on_time,
-                count(c.id) FILTER (WHERE ${ROTATABLE} AND p.rotation_days IS NOT NULL AND coalesce(c.last_rotated_at, c.created_at) < now() - make_interval(days => p.rotation_days)) AS overdue
-         FROM policies p JOIN credentials c ON c.policy_id = p.id JOIN assets a ON a.id = c.asset_id GROUP BY p.id ORDER BY p.name`,
-      ),
-      db.rows(
-        `SELECT c.username || ' on ' || a.name AS name, max(q.created_at) AS last_request FROM credentials c JOIN assets a ON a.id = c.asset_id LEFT JOIN requests q ON q.credential_id = c.id
-         WHERE NOT c.is_manager AND c.created_at < now() - make_interval(days => $1) GROUP BY c.id, a.name
-         HAVING coalesce(max(q.created_at), '-infinity') < now() - make_interval(days => $1) ORDER BY 1 LIMIT 50`,
-        [days],
-      ),
-      db.rows(
-        `SELECT u.display_name AS name, x.rule, x.outcome, count(*) AS n, max(x.at) AS last FROM session_commands x JOIN sessions s ON s.id = x.session_id JOIN users u ON u.id = s.user_id
-         WHERE x.outcome <> 'run' AND x.at > now() - make_interval(days => $1) GROUP BY u.id, x.rule, x.outcome ORDER BY n DESC, 1 LIMIT 50`,
-        [days],
-      ),
-    ]);
-    return { days, requests, sessions, people, accounts, rotation, unused, stopped };
-  });
 }

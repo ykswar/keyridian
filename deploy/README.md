@@ -9,13 +9,24 @@ deploy/install.sh pam.example.com
 
 The script creates `.env` with fresh secrets, starts everything, and prints the address and the setup token. Open the address, enter the token and create the first administrator.
 
-To try it on a laptop, run `deploy/install.sh localhost --demo`. This adds a practice SSH server:
+To try it on a laptop, run `deploy/install.sh localhost --demo`. This adds a practice SSH server and a practice web application:
 
 | Onboard asset | |
 |---|---|
 | Name, address, port | `demo-server`, `demo-server`, `22` |
 | Account to use | `appadmin` / `App-demo-1` |
 | Manager account | `manager` / `Manager-demo-1` |
+
+| Onboard asset | |
+|---|---|
+| Archetype, sign-in page | Web application, `https://demo-web:8443/` |
+| Account to use | `webadmin` / `Web-demo-1` |
+
+## Web applications
+
+They open in Chromium on this server, 300 to 500 MB of memory per session. With 4 GB, count on about five at once, and set `KEYRIDIAN_BROWSER_MAX=5` in `.env`.
+
+If Healthcheck says that Chromium cannot start its sandbox, the server does not allow user namespaces. Check `sysctl user.max_user_namespaces` (0 means off), and on Ubuntu 24.04 or newer also `sysctl kernel.apparmor_restrict_unprivileged_userns`. Chromium without its sandbox is possible with `KEYRIDIAN_BROWSER_SANDBOX: 'off'` for `browser` in `compose.yaml`. Then a page that breaks out of Chromium can read the other browser sessions, so only do that for applications you trust.
 
 ## Certificate
 

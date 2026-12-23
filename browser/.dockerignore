@@ -1,0 +1,4 @@
+node_modules
+seccomp.json
+tsconfig.json
+Dockerfile

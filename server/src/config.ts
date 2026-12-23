@@ -15,6 +15,8 @@ export interface Config {
   logLevel: string;
   /** Where guacd listens. Without it there are no RDP sessions. */
   guacd: { host: string; port: number } | null;
+  /** Where the service listens that opens browsers. Without it there are no sessions on web applications. */
+  browser: { host: string; port: number } | null;
 }
 
 /** Reads NAME, or the file named by NAME_FILE (how Docker secrets arrive). */
@@ -42,7 +44,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const setupToken = need(env, 'KEYRIDIAN_SETUP_TOKEN');
   if (setupToken.length < 16) throw new Error('KEYRIDIAN_SETUP_TOKEN must have at least 16 characters.');
 
-  const guacd = env.KEYRIDIAN_GUACD ? new URL(`tcp://${env.KEYRIDIAN_GUACD}`) : null;
+  const service = (address: string | undefined, usualPort: number) => {
+    const url = address ? new URL(`tcp://${address}`) : null;
+    return url && { host: url.hostname, port: Number(url.port || usualPort) };
+  };
 
   return {
     databaseUrl: need(env, 'DATABASE_URL'),
@@ -56,6 +61,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port: Number(env.PORT ?? 8080),
     trustProxy: env.KEYRIDIAN_TRUST_PROXY === 'true',
     logLevel: env.LOG_LEVEL ?? 'info',
-    guacd: guacd && { host: guacd.hostname, port: Number(guacd.port || 4822) },
+    guacd: service(env.KEYRIDIAN_GUACD, 4822),
+    browser: service(env.KEYRIDIAN_BROWSER, 4823),
   };
 }

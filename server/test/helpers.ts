@@ -48,6 +48,7 @@ export async function startServer(overrides: Partial<Config> = {}) {
     trustProxy: true, // Lets each test client have its own address, so the login rate limit does not mix them.
     logLevel: 'silent',
     guacd: process.env.TEST_GUACD ? { host: '127.0.0.1', port: Number(process.env.TEST_GUACD) } : null,
+    browser: process.env.TEST_BROWSER ? { host: '127.0.0.1', port: Number(process.env.TEST_BROWSER) } : null,
     ...overrides,
   };
   const { app, ctx } = await buildApp(config);

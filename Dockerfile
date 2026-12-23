@@ -3,6 +3,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json server/
 COPY web/package.json web/
+COPY browser/package.json browser/
 RUN npm ci --workspace web --no-audit --no-fund
 COPY web web
 RUN npm run build --workspace web
@@ -13,6 +14,7 @@ ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080 KEYRIDIAN_DATA_DIR=/data
 COPY package.json package-lock.json ./
 COPY server/package.json server/
 COPY web/package.json web/
+COPY browser/package.json browser/
 RUN npm ci --omit=dev --workspace server --no-audit --no-fund && mkdir /data && chown node:node /data
 COPY server/src server/src
 COPY server/migrations server/migrations

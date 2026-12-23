@@ -313,7 +313,8 @@ export async function openDesktop(
     hostname: target.address,
     port: target.port,
     username: login.username.slice(at + 1),
-    domain: at > 0 ? login.username.slice(0, at) : '',
+    // ".\name" is the usual way to write a local account.
+    domain: at > 0 && !login.username.startsWith('.\\') ? login.username.slice(0, at) : '',
     password: login.secret,
     // The kind the server just chose, never "any": that could fall back to encryption without a certificate.
     security: server.security,
@@ -329,6 +330,12 @@ export async function openDesktop(
   };
   return talk(guacd, 'rdp', screen, (name) => String(settings[name] ?? ''), handlers);
 }
+
+/** The screen of a browser that runs next to Keyridian. */
+export const openScreen = (guacd: { host: string; port: number }, at: { host: string; port: number; password: string }, screen: Screen, handlers: Handlers): Promise<Desktop> => {
+  const settings: Record<string, string> = { hostname: at.host, port: String(at.port), password: at.password, 'disable-copy': 'true', 'disable-paste': 'true', 'disable-audio': 'true' };
+  return talk(guacd, 'vnc', screen, (name) => settings[name] ?? '', handlers);
+};
 
 /** A second, read-only view of a session that is already open. */
 export const joinDesktop = (guacd: { host: string; port: number }, id: string, handlers: Handlers): Promise<Desktop> =>

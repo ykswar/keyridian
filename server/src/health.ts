@@ -11,7 +11,8 @@ import { messageOf } from './errors.ts';
 import type { RecordingStore } from './recorder.ts';
 import { ROTATABLE } from './rotation.ts';
 import { pingGuacd, scanRdp } from './desktop.ts';
-import { fingerprintFor, scanHostKey } from './ssh.ts';
+import { fingerprint, fingerprintFor, scanHostKey } from './ssh.ts';
+import { askBrowser, isEncrypted, scanWeb } from './web.ts';
 
 export type Status = 'ok' | 'slow' | 'down' | 'off';
 interface Result {
@@ -26,7 +27,7 @@ export const LINKS = {
   'policies-credentials': { from: 'Policies', to: 'Credentials', job: 'Sends the rotation schedule to the vault.' },
   'credentials-assets': { from: 'Credentials', to: 'Assets', job: 'Changes passwords on servers and databases.' },
   'credentials-records': { from: 'Credentials', to: 'Records', job: 'Hands the password to a session without showing it.' },
-  'records-assets': { from: 'Records', to: 'Assets', job: 'Opens SSH and RDP sessions.' },
+  'records-assets': { from: 'Records', to: 'Assets', job: 'Opens sessions on servers and web applications.' },
   'records-storage': { from: 'Records', to: 'Storage', job: 'Saves session recordings.' },
   'records-reporting': { from: 'Records', to: 'Reporting', job: 'Sends session events to reports and the audit log.' },
 } as const;
@@ -52,12 +53,14 @@ export class Health {
   #audit: Audit;
   #store: RecordingStore;
   #guacd: Config['guacd'];
+  #browser: Config['browser'];
   #run: Promise<void> | null = null;
   lastSchedulerTick = Date.now();
   lastRunAt = 0;
 
-  constructor(db: Db, vault: Vault, audit: Audit, store: RecordingStore, guacd: Config['guacd']) {
-    this.#guacd = guacd;
+  constructor(db: Db, vault: Vault, audit: Audit, store: RecordingStore, services: Pick<Config, 'guacd' | 'browser'>) {
+    this.#guacd = services.guacd;
+    this.#browser = services.browser;
     this.#db = db;
     this.#vault = vault;
     this.#audit = audit;
@@ -79,25 +82,43 @@ export class Health {
   }
 
   async checkAsset(id: string): Promise<void> {
-    const asset = await this.#db.one('SELECT id, name, address, port, protocol, host_key, seen_host_key FROM assets WHERE id = $1', [id]);
+    const asset = await this.#db.one('SELECT id, name, address, port, protocol, host_key, seen_host_key, rotation_port, rotation_key, seen_rotation_key, web_url FROM assets WHERE id = $1', [id]);
     if (!asset) return;
+    if (asset.rotation_port) await this.#checkRotationKey(asset);
     const started = performance.now();
     try {
       let seen: string | null = null;
+      let trusted = false;
       if (asset.protocol === 'ssh') seen = await scanHostKey(asset.address, asset.port);
       else if (asset.protocol === 'rdp') seen = (await scanRdp(asset.address, asset.port)).certificate;
+      else if (asset.protocol === 'web' && isEncrypted(asset.web_url)) ({ certificate: seen, trusted } = await scanWeb(asset.address, asset.port));
       else await tcpPing(asset.address, asset.port);
       await this.#db.pool.query(
-        "UPDATE assets SET reach_state = 'reachable', reach_error = '', reach_ms = $2, reach_checked_at = now(), seen_host_key = $3 WHERE id = $1",
-        [id, Math.round(performance.now() - started), seen],
+        "UPDATE assets SET reach_state = 'reachable', reach_error = '', reach_ms = $2, reach_checked_at = now(), seen_host_key = $3, web_trusted = $4 WHERE id = $1",
+        [id, Math.round(performance.now() - started), seen, trusted],
       );
-      if (seen && asset.host_key && seen !== asset.host_key && seen !== asset.seen_host_key) {
+      if (seen && !trusted && asset.host_key && seen !== asset.host_key && seen !== asset.seen_host_key) {
         await this.#audit.log(SYSTEM, 'asset.host_key_changed', asset.name, { confirmed: fingerprintFor(asset.protocol, asset.host_key), seen: fingerprintFor(asset.protocol, seen) });
       }
     } catch (error) {
       await this.#db.pool.query("UPDATE assets SET reach_state = 'unreachable', reach_error = $2, reach_ms = NULL, reach_checked_at = now() WHERE id = $1", [
         id, messageOf(error).slice(0, 300),
       ]);
+    }
+  }
+
+  async #checkRotationKey(asset: any): Promise<void> {
+    let seen: string;
+    try {
+      seen = await scanHostKey(asset.address, asset.rotation_port);
+    } catch (error) {
+      await this.#db.pool.query('UPDATE assets SET rotation_link_error = $2 WHERE id = $1 AND rotation_port = $3', [asset.id, messageOf(error).slice(0, 300), asset.rotation_port]);
+      return;
+    }
+    // The settings may have changed during the check.
+    await this.#db.pool.query("UPDATE assets SET rotation_link_error = '', seen_rotation_key = $2 WHERE id = $1 AND rotation_port = $3 AND address = $4", [asset.id, seen, asset.rotation_port, asset.address]);
+    if (asset.rotation_key && seen !== asset.rotation_key && seen !== asset.seen_rotation_key) {
+      await this.#audit.log(SYSTEM, 'asset.host_key_changed', asset.name, { for: 'password rotation', confirmed: fingerprint(asset.rotation_key), seen: fingerprint(seen) });
     }
   }
 
@@ -148,15 +169,20 @@ export class Health {
       return { status: 'ok', detail: 'The vault opened a test secret.' };
     },
     'records-assets': async () => {
-      if (await this.#db.one("SELECT 1 FROM assets WHERE protocol = 'rdp' LIMIT 1")) {
-        if (!this.#guacd) return { status: 'down', detail: 'There are RDP assets, but the desktop gateway (guacd) is not set up.' };
+      if (await this.#db.one("SELECT 1 FROM assets WHERE protocol IN ('rdp', 'web') LIMIT 1")) {
+        if (!this.#guacd) return { status: 'down', detail: 'There are RDP or web assets, but the desktop gateway (guacd) is not set up.' };
         await pingGuacd(this.#guacd).catch(() => {
-          throw new Error('The desktop gateway (guacd) does not answer, so RDP sessions cannot open.');
+          throw new Error('The desktop gateway (guacd) does not answer, so RDP and web sessions cannot open.');
         });
+      }
+      if (await this.#db.one("SELECT 1 FROM assets WHERE protocol = 'web' LIMIT 1")) {
+        if (!this.#browser) return { status: 'down', detail: 'There are web assets, but the browser service is not set up.' };
+        const problem = await askBrowser(this.#browser).catch(() => 'The browser service does not answer, so web sessions cannot open.');
+        if (problem) return { status: 'down', detail: problem };
       }
       const total = (await this.#db.one<{ n: number }>('SELECT count(*) AS n FROM assets'))!.n;
       const bad = await this.#db.rows<{ name: string }>("SELECT name FROM assets WHERE reach_state = 'unreachable' ORDER BY name");
-      const keys = await this.#db.rows<{ name: string }>('SELECT name FROM assets WHERE host_key IS NOT NULL AND seen_host_key <> host_key ORDER BY name');
+      const keys = await this.#db.rows<{ name: string }>('SELECT name FROM assets WHERE host_key IS NOT NULL AND seen_host_key <> host_key AND NOT web_trusted ORDER BY name');
       if (keys.length) return { status: 'down', detail: `The host key or certificate changed on: ${names(keys)}. Sessions to them are blocked.` };
       if (bad.length) return { status: 'down', detail: `${bad.length} of ${total} assets do not answer: ${names(bad)}.` };
       return { status: 'ok', detail: total ? `All ${total} assets answer.` : 'No assets onboarded yet.' };
