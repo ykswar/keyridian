@@ -14,8 +14,8 @@ if ($LASTEXITCODE) { throw 'PostgreSQL does not answer.' }
 # A new password every time, because a CI log is public.
 $password = 'Kr1-' + [guid]::NewGuid().ToString('N')
 Write-Host "::add-mask::$password"
-"TEST_WINDOWS_PASSWORD=$password" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-'TEST_DATABASE_URL=postgres://postgres:root@127.0.0.1:5432/postgres' | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+$env:TEST_WINDOWS_PASSWORD = $password
+$env:TEST_DATABASE_URL = 'postgres://postgres:root@127.0.0.1:5432/postgres'
 New-LocalUser krwin -Password (ConvertTo-SecureString $password -AsPlainText -Force) -PasswordNeverExpires | Out-Null
 Add-LocalGroupMember -SID 'S-1-5-32-545' -Member krwin -ErrorAction SilentlyContinue
 Add-LocalGroupMember -SID 'S-1-5-32-555' -Member krwin

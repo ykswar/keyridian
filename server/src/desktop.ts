@@ -71,6 +71,23 @@ export class Framer {
   }
 }
 
+/**
+ * Puts recorded events on the clock of the recording. guacd stamps pictures with its own
+ * clock and stays silent while nothing moves, so a player would run ahead of the session.
+ */
+export class Timeline {
+  #framer = new Framer();
+
+  at(ms: number, text: string): string {
+    let moment = false;
+    const rest = this.#framer.push(text, ([opcode]) => {
+      moment ||= opcode === 'sync' || opcode === 'mouse';
+      return opcode !== 'sync';
+    });
+    return moment ? rest + instruction('sync', Math.round(ms)) : rest;
+  }
+}
+
 // What an RDP server says about itself before anyone signs in
 
 export interface RdpServer {

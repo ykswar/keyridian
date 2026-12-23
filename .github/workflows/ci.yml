@@ -70,11 +70,13 @@ jobs:
           name: guacd
           path: ${{ runner.temp }}
       - run: npm ci --workspace server
-      - name: Prepare PostgreSQL, guacd, a test account and Windows Guard
+      # In one step, because a step takes the programs it started with it.
+      - name: Work on a Windows desktop through Keyridian
         shell: powershell
-        run: server/test/windows-target.ps1 -Guacd "$env:RUNNER_TEMP\guacd.tar.gz"
-      - name: Work on the Windows desktop through Keyridian
-        run: node --test server/test/windows.test.ts
+        run: |
+          server/test/windows-target.ps1 -Guacd "$env:RUNNER_TEMP\guacd.tar.gz"
+          node --test server/test/windows.test.ts
+          exit $LASTEXITCODE
         env:
           TEST_GUACD: '4822'
           TEST_RECORDING: ${{ runner.temp }}\recording

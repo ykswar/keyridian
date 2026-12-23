@@ -183,6 +183,20 @@ export function WatchDesktop({ sessionId, onEnd }: { sessionId: string; onEnd?: 
   );
 }
 
+/** While it plays, the player copies every layer now and then. Browsers refuse to copy one that has no size yet, which would stop the player. */
+function allowEmptyLayers(display: any): void {
+  const guard = (layer: any) => {
+    const copy = layer.toCanvas;
+    layer.toCanvas = () => (layer.width && layer.height ? copy() : document.createElement('canvas'));
+    return layer;
+  };
+  guard(display.getDefaultLayer());
+  for (const make of ['createLayer', 'createBuffer']) {
+    const original = display[make];
+    display[make] = () => guard(original());
+  }
+}
+
 export function ReplayDesktop({ sessionId, from = 0 }: { sessionId: string; from?: number }) {
   const box = useRef<HTMLDivElement>(null);
   const [file, setFile] = useState<{ blob: Blob; complete: boolean } | null>(null);
@@ -209,6 +223,7 @@ export function ReplayDesktop({ sessionId, from = 0 }: { sessionId: string; from
   useEffect(() => {
     if (!file || !box.current) return;
     const r = (recording.current = new Guacamole.SessionRecording(file.blob, 200));
+    allowEmptyLayers(r.getDisplay());
     const unmount = mount(box.current, r.getDisplay());
     r.onprogress = (ms: number) => setTotal(ms);
     r.onload = () => {

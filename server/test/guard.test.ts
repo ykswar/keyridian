@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ruleMatches, titleMatches } from '../src/commands.ts';
 import type { CommandRule } from '../src/commands.ts';
-import { Framer, instruction } from '../src/desktop.ts';
+import { Framer, instruction, Timeline } from '../src/desktop.ts';
 import { GuardWatch, readGuard, readingsOf } from '../src/guard.ts';
 import type { Opened } from '../src/guard.ts';
 
@@ -63,4 +63,12 @@ test('instructions that are held back leave the rest whole', () => {
     for (let i = 0; i < stream.length; i += size) out += framer.push(stream.slice(i, i + size), (e) => !['pipe', 'blob'].includes(e[0]));
     assert.equal(out, instruction('sync', 1) + instruction('img', 'abc') + instruction('sync', 2));
   }
+});
+
+test('a replay runs on the clock of the recording', () => {
+  const timeline = new Timeline();
+  const picture = instruction('img', 'abc');
+  assert.equal(timeline.at(1200.4, picture + instruction('sync', 99)), picture + instruction('sync', 1200));
+  assert.equal(timeline.at(1300, picture), picture);
+  assert.equal(timeline.at(9000, instruction('mouse', 1, 2)), instruction('mouse', 1, 2) + instruction('sync', 9000));
 });

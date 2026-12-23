@@ -4,6 +4,7 @@ import type { WebSocket } from 'ws';
 import { z } from 'zod';
 import type { User } from '../auth.ts';
 import { can } from '../auth.ts';
+import { instruction, Timeline } from '../desktop.ts';
 import type { Context } from '../context.ts';
 import { conflict, HttpError, notFound } from '../errors.ts';
 import { clampSize, recordingKeyContext } from '../gateway.ts';
@@ -60,7 +61,10 @@ export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<
     await audit.log(req.user, 'session.replayed', row.label, { session: id, user: row.person, complete });
     reply.header('content-type', 'application/octet-stream').header('cache-control', 'no-store').header('x-keyridian-complete', String(complete));
     return reply.send(Readable.from((async function* () {
-      for await (const { events } of store.frames(id, key)) yield Buffer.from(events.map((e) => e[2]).join(''));
+      const timeline = new Timeline();
+      yield Buffer.from(instruction('sync', 0));
+      for await (const { events } of store.frames(id, key)) yield Buffer.from(events.map(([ms, , text]) => timeline.at(ms, text)).join(''));
+      yield Buffer.from(instruction('sync', row.duration_ms));
     })()));
   });
 
