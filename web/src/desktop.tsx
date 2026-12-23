@@ -56,7 +56,7 @@ const ALT = 0xffe9;
 const DELETE = 0xffff;
 const WINDOWS = 0xffeb;
 
-export function OwnDesktop({ requestId, onState }: { requestId: string; onState: (s: { ended?: string; locked?: boolean; lockedBy?: string; id?: string; stopped?: Stopped }) => void }) {
+export function OwnDesktop({ requestId, onState, browser }: { requestId: string; onState: (s: { ended?: string; locked?: boolean; lockedBy?: string; id?: string; stopped?: Stopped; login?: string }) => void; browser?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const client = useRef<any>(null);
   const report = useRef(onState);
@@ -80,6 +80,7 @@ export function OwnDesktop({ requestId, onState }: { requestId: string; onState:
             el.focus();
           } else if (m.t === 'lock') report.current({ locked: m.v, lockedBy: m.by });
           else if (m.t === 'rule') report.current({ stopped: m });
+          else if (m.t === 'login') report.current({ login: m.state });
           else if (m.t === 'end') end(m.reason);
         },
         close: () => end('The connection to Keyridian was lost'),
@@ -129,11 +130,11 @@ export function OwnDesktop({ requestId, onState }: { requestId: string; onState:
   };
   return (
     <>
-      <div ref={box} className="desktop tall" tabIndex={0} aria-label="Remote desktop" />
+      <div ref={box} className="desktop tall" tabIndex={0} aria-label={browser ? 'Web application' : 'Remote desktop'} />
       <div className="row">
-        <button className="btn sm" onClick={() => press(CTRL, ALT, DELETE)}>Ctrl+Alt+Del</button>
-        <button className="btn sm" onClick={() => press(WINDOWS)}>Windows key</button>
-        <span className="tiny muted">The clipboard and files stay on the server.</span>
+        {!browser && <><button className="btn sm" onClick={() => press(CTRL, ALT, DELETE)}>Ctrl+Alt+Del</button>
+        <button className="btn sm" onClick={() => press(WINDOWS)}>Windows key</button></>}
+        <span className="tiny muted">{browser ? 'Downloads, uploads and the clipboard of your computer are off.' : 'The clipboard and files stay on the server.'}</span>
       </div>
     </>
   );

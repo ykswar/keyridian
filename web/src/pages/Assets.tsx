@@ -4,22 +4,52 @@ import { api, useApi } from '../api.ts';
 import { plural, PROTOCOL, TYPE, when } from '../format.ts';
 import { Check, Chips, Confirm, Dialog, Empty, Field, Figures, FormDialog, PageHead, Problem, useAction, useMe } from '../ui.tsx';
 
-const PORTS: Record<string, number> = { ssh: 22, postgres: 5432, rdp: 3389 };
+const PORTS: Record<string, number> = { ssh: 22, postgres: 5432, rdp: 3389, web: 443 };
+
+interface WebForm { webUrl: string; webHosts: string; webUserField: string; webPasswordField: string; webSubmitButton: string }
+
+function WebFields({ form, set, refused, onAllow }: { form: WebForm; set: (change: Partial<WebForm>) => void; refused: string[]; onAllow: (host: string) => void }) {
+  return (
+    <>
+      <Field label="Sign-in page" hint="The full address of the page where people type their username and password."><input className="input" required type="url" maxLength={500} placeholder="https://finance.example.com/login" value={form.webUrl} onChange={(e) => set({ webUrl: e.target.value })} /></Field>
+      {/^http:/i.test(form.webUrl) && <div className="notice warn">This address is not encrypted, so the password crosses the network in plain text. Use https if the application has it.</div>}
+      <Field label="Other hosts its pages need, one per line" hint="A session can only open the host above and the ones listed here. Add the host of a company sign-in (SSO), or one that serves scripts and pictures. *.example.com stands for every host below it.">
+        <textarea className="input mono" rows={3} placeholder="cdn.example.com" value={form.webHosts} onChange={(e) => set({ webHosts: e.target.value })} />
+      </Field>
+      {refused.length > 0 && <div className="row" role="group" aria-label="Hosts that sessions asked for"><span className="small muted">Refused in earlier sessions. Allow:</span>{refused.map((host) => <button key={host} type="button" className="btn sm" onClick={() => onAllow(host)}>{host}</button>)}</div>}
+      <details>
+        <summary className="small">Keyridian does not find the sign-in form</summary>
+        <div className="col" style={{ marginTop: 12 }}>
+          <p className="soft small">Usually it finds the fields by itself. If not, give their CSS selectors.</p>
+          <div className="grid2">
+            <Field label="Username field"><input className="input mono" maxLength={200} placeholder="#username" value={form.webUserField} onChange={(e) => set({ webUserField: e.target.value })} /></Field>
+            <Field label="Password field"><input className="input mono" maxLength={200} placeholder="#password" value={form.webPasswordField} onChange={(e) => set({ webPasswordField: e.target.value })} /></Field>
+            <Field label="Sign-in button"><input className="input mono" maxLength={200} placeholder="button.login" value={form.webSubmitButton} onChange={(e) => set({ webSubmitButton: e.target.value })} /></Field>
+          </div>
+        </div>
+      </details>
+    </>
+  );
+}
 
 function AssetForm({ asset, enclaves, archetypes, onClose, onDone }: { asset?: any; enclaves: any[]; archetypes: any[]; onClose: () => void; onDone: (id?: string) => void }) {
   const [form, setForm] = useState({
     name: asset?.name ?? '', enclaveId: (asset?.enclave_id ?? null) as string | null, archetypeId: (asset?.archetype_id ?? '') as string, address: asset?.address ?? '', port: asset?.port ?? 22,
     tlsMode: asset?.tls_mode ?? 'verify', notes: asset?.notes ?? '', rotationPort: (asset?.rotation_port ?? null) as number | null,
+    webUrl: asset?.web_url ?? '', webHosts: (asset?.web_hosts.join('\n') ?? '') as string, webUserField: asset?.web_user_field ?? '', webPasswordField: asset?.web_password_field ?? '', webSubmitButton: asset?.web_submit_button ?? '',
   });
   const set = (change: Partial<typeof form>) => setForm({ ...form, ...change });
   const archetype = archetypes.find((t) => t.id === form.archetypeId);
+  const web = archetype?.protocol === 'web';
+  const hosts = form.webHosts.split('\n').map((h) => h.trim()).filter(Boolean);
+  const refused = ((asset?.web_refused ?? []) as string[]).filter((h) => !hosts.includes(h));
   return (
     <FormDialog
       title={asset ? `Change ${asset.name}` : 'Onboard asset'}
       submit={asset ? 'Save' : 'Onboard'}
       onClose={onClose}
       onSubmit={async () => {
-        const made = await api(asset ? 'PUT' : 'POST', asset ? `/assets/${asset.id}` : '/assets', form);
+        const made = await api(asset ? 'PUT' : 'POST', asset ? `/assets/${asset.id}` : '/assets', web ? { ...form, address: undefined, port: undefined, webHosts: hosts } : { ...form, webUrl: undefined, webHosts: undefined });
         onDone(made.id);
       }}
     >
@@ -37,11 +67,12 @@ function AssetForm({ asset, enclaves, archetypes, onClose, onDone }: { asset?: a
           </select>
         </Field>
       </div>
-      <Field label="Name"><input className="input" required placeholder="app-web-04" value={form.name} onChange={(e) => set({ name: e.target.value })} /></Field>
-      <div className="grid2">
+      <Field label="Name"><input className="input" required placeholder={web ? 'finance-portal' : 'app-web-04'} value={form.name} onChange={(e) => set({ name: e.target.value })} /></Field>
+      {web && <WebFields form={form} set={set} refused={refused} onAllow={(host) => set({ webHosts: [...hosts, host].join('\n') })} />}
+      {!web && <div className="grid2">
         <Field label="Address"><input className="input" required placeholder="10.10.3.44" value={form.address} onChange={(e) => set({ address: e.target.value })} /></Field>
         <Field label="Port"><input className="input" required type="number" min={1} max={65535} value={form.port} onChange={(e) => set({ port: Number(e.target.value) })} /></Field>
-      </div>
+      </div>}
       {archetype?.protocol === 'rdp' && <div className="notice warn">The server needs Network Level Authentication or TLS.  For a domain account, use DOMAIN\name as the username.</div>}
       {archetype?.protocol === 'rdp' && archetype.type === 'windows' && <>
         <Check label="Rotate the passwords of local accounts, over the SSH server of Windows" checked={form.rotationPort !== null} onChange={(on) => set({ rotationPort: on ? 22 : null })} />
@@ -62,17 +93,18 @@ function AssetForm({ asset, enclaves, archetypes, onClose, onDone }: { asset?: a
   );
 }
 
-const keyName = (asset: any) => (asset.protocol === 'rdp' ? 'certificate' : 'host key');
+const keyName = (asset: any) => (['rdp', 'web'].includes(asset.protocol) ? 'certificate' : 'host key');
 
 function HostKey({ asset, onClose, onDone }: { asset: any; onClose: () => void; onDone: () => void }) {
   const rdp = asset.protocol === 'rdp';
+  const web = asset.protocol === 'web';
   const { busy, error, run } = useAction();
   return (
-    <Dialog title={`${rdp ? 'Certificate' : 'Host key'} of ${asset.name}`} onClose={onClose}>
-      {asset.hostKeyState === 'changed' && <div className="notice bad">The server now shows another {keyName(asset)} than the one that was confirmed. This happens after a reinstall{rdp && ', when Windows renews its certificate (about every six months)'}, and also when someone sits between Keyridian and the server. Sessions and rotation stay blocked until you confirm it.</div>}
+    <Dialog title={`${rdp || web ? 'Certificate' : 'Host key'} of ${asset.name}`} onClose={onClose}>
+      {asset.hostKeyState === 'changed' && <div className="notice bad">The server now shows another {keyName(asset)} than the one that was confirmed. This happens after a reinstall{rdp && ', when Windows renews its certificate (about every six months)'}{web && ', when the certificate is renewed'}, and also when someone sits between Keyridian and the server. Sessions and rotation stay blocked until you confirm it.</div>}
       {asset.hostKey && <div className="small">Confirmed {keyName(asset)}<div className="mono">{asset.hostKey}</div></div>}
-      <div className="small">{rdp ? 'Certificate' : 'Key'} the server shows now<div className="mono">{asset.seenHostKey}</div></div>
-      <p className="soft small">Compare it with the output of this {rdp ? 'PowerShell command, run as administrator' : 'command'} on the server itself:<br /><code className="mono">{rdp ? "Get-ChildItem 'Cert:\\LocalMachine\\Remote Desktop' | % { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($_.RawData)) -replace '-',':' }" : 'for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done'}</code></p>
+      <div className="small">{rdp || web ? 'Certificate' : 'Key'} the server shows now<div className="mono">{asset.seenHostKey}</div></div>
+      {web ? <p className="soft small">No public authority vouches for this certificate, which is usual inside a company. Compare it with the certificate on the server itself. If you have the file:<br /><code className="mono">openssl x509 -noout -fingerprint -sha256 -in certificate.pem</code></p> : <p className="soft small">Compare it with the output of this {rdp ? 'PowerShell command, run as administrator' : 'command'} on the server itself:<br /><code className="mono">{rdp ? "Get-ChildItem 'Cert:\\LocalMachine\\Remote Desktop' | % { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($_.RawData)) -replace '-',':' }" : 'for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done'}</code></p>}
       <Problem>{error}</Problem>
       <div className="row"><button className="btn primary" disabled={busy} onClick={async () => { if (await run(() => api('POST', `/assets/${asset.id}/confirm-host-key`, { fingerprint: asset.seenHostKey }))) onDone(); }}>It matches, confirm</button></div>
     </Dialog>
@@ -149,13 +181,13 @@ function ArchetypeForm({ item, onClose, onDone }: { item?: any; onClose: () => v
       <Field label="Description"><input className="input" maxLength={300} value={form.description} onChange={(e) => set({ description: e.target.value })} /></Field>
       <div className="grid2">
         <Field label="System" hint="Decides how passwords rotate and how commands are read">
-          <select className="input" disabled={fixed} value={form.type} onChange={(e) => set({ type: e.target.value })}>{Object.entries(TYPE).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+          <select className="input" disabled={fixed} value={form.type} onChange={(e) => set({ type: e.target.value, ...((e.target.value === 'web') !== (form.protocol === 'web') && { protocol: e.target.value === 'web' ? 'web' : 'ssh', port: PORTS[e.target.value === 'web' ? 'web' : 'ssh'] }) })}>{Object.entries(TYPE).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
         </Field>
         <Field label="Opens with">
-          <select className="input" disabled={fixed} value={form.protocol} onChange={(e) => set({ protocol: e.target.value, port: PORTS[e.target.value] })}>{Object.entries(PROTOCOL).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+          <select className="input" disabled={fixed} value={form.protocol} onChange={(e) => set({ protocol: e.target.value, port: PORTS[e.target.value] })}>{Object.entries(PROTOCOL).filter(([id]) => (id === 'web') === (form.type === 'web')).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
         </Field>
       </div>
-      <Field label="Usual port"><input className="input" required type="number" min={1} max={65535} value={form.port} onChange={(e) => set({ port: Number(e.target.value) })} /></Field>
+      {form.type !== 'web' && <Field label="Usual port"><input className="input" required type="number" min={1} max={65535} value={form.port} onChange={(e) => set({ port: Number(e.target.value) })} /></Field>}
       {fixed && <p className="small muted">{plural(item.assets, 'asset')} use this archetype, so its system and protocol stay as they are.</p>}
     </FormDialog>
   );
@@ -163,7 +195,7 @@ function ArchetypeForm({ item, onClose, onDone }: { item?: any; onClose: () => v
 
 const GROUPS = {
   enclaves: { title: 'Enclaves', one: 'enclave', add: 'Add enclave', about: 'An enclave is a group of servers, such as Production or Branch Bandung. Command rules and the user matrix can work per enclave.' },
-  archetypes: { title: 'Archetypes', one: 'archetype', add: 'Add archetype', about: 'An archetype is the platform of a server, such as Linux, Windows or Palo Alto. It decides how Keyridian connects.' },
+  archetypes: { title: 'Archetypes', one: 'archetype', add: 'Add archetype', about: 'An archetype is the platform of a server, such as Linux, Windows, Palo Alto or a web application. It decides how Keyridian connects.' },
 };
 
 function Groups({ kind, list, manage, onChange, onOpen }: { kind: keyof typeof GROUPS; list: { data?: any[]; error: string }; manage: boolean; onChange: () => void; onOpen: (id: string) => void }) {
@@ -184,7 +216,7 @@ function Groups({ kind, list, manage, onChange, onOpen }: { kind: keyof typeof G
             {list.data?.map((g) => (
               <tr key={g.id}>
                 <td className="name">{g.name}</td><td>{g.description}</td>
-                {kind === 'archetypes' && <><td>{TYPE[g.type]}</td><td>{PROTOCOL[g.protocol]}, port {g.port}</td></>}
+                {kind === 'archetypes' && <><td>{TYPE[g.type]}</td><td>{PROTOCOL[g.protocol]}{g.protocol !== 'web' && `, port ${g.port}`}</td></>}
                 <td>{g.assets ? <button className="link" style={{ padding: 0 }} onClick={() => onOpen(g.id)}>{g.assets}</button> : 0}</td>
                 <td className="actions">{manage && <><button className="link" onClick={() => setDialog({ kind: 'edit', item: g })}>Change</button><button className="link danger" onClick={() => setDialog({ kind: 'remove', item: g })}>Remove</button></>}</td>
               </tr>
@@ -251,7 +283,7 @@ export function Assets() {
                 {shown.map((a) => (
                   <tr key={a.id}>
                     <td className="name">{a.name}{a.notes && <div className="muted tiny" style={{ fontWeight: 400 }}>{a.notes}</div>}</td>
-                    <td>{a.enclave ?? <span className="muted">None</span>}</td><td>{a.archetype}</td><td>{a.address}:{a.port}<div className="muted tiny">{PROTOCOL[a.protocol]}</div></td>
+                    <td>{a.enclave ?? <span className="muted">None</span>}</td><td>{a.archetype}</td><td style={{ maxWidth: 260, overflowWrap: 'anywhere' }}>{a.web_url ?? `${a.address}:${a.port}`}<div className="muted tiny">{PROTOCOL[a.protocol]}</div></td>
                     <td>{a.accounts ? <Link to={`/credentials?q=${encodeURIComponent(a.name)}`}>{a.accounts}</Link> : 0}</td>
                     <td className={a.rotation_failed ? 'bad' : ''}>{a.rotation_failed ? 'Failed' : when(a.last_rotated_at, 'Not yet')}</td>
                     <td>
@@ -263,6 +295,7 @@ export function Assets() {
                       )}
                     </td>
                     <td className="actions">
+                      {manage && a.web_refused.length > 0 && <button className="link warn" onClick={() => setDialog({ kind: 'edit', asset: a })}>Refused hosts</button>}
                       {a.type === 'windows' && a.protocol === 'rdp' && <button className={`link ${a.guard_seen_at ? '' : 'warn'}`} onClick={() => setDialog({ kind: 'guard', asset: a })}>{a.guard_seen_at ? 'Guard' : 'Install Guard'}</button>}
                       {a.type === 'windows' && a.protocol === 'rdp' && <button className={`link ${a.rotationKeyState === 'changed' ? 'danger' : ''}`} onClick={() => setDialog({ kind: 'rotation', asset: a })}>{{ confirm: 'Confirm rotation key', changed: 'Rotation key changed', confirmed: 'Rotation' }[a.rotationKeyState as string] ?? 'Rotation setup'}</button>}
                       {manage && <>

@@ -4,12 +4,12 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.18" },
-  "workspaces": ["server", "web"],
+  "workspaces": ["server", "web", "browser"],
   "scripts": {
     "dev:server": "npm run dev -w server",
     "dev:web": "npm run dev -w web",
     "build": "npm run build -w web",
-    "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w browser && npm run typecheck -w web",
     "test": "npm test -w server",
     "start": "npm start -w server"
   }

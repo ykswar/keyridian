@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, useApi } from './api.ts';
+import { startOf } from './format.ts';
 import { Field, useAction } from './ui.tsx';
 
 /** Search words and dates, and the pages of a list that is read newest first. */
@@ -15,12 +16,8 @@ export function useLog(path: string, key: string, extra: Record<string, string>,
     return () => clearTimeout(timer);
   }, [q]);
   const params = new URLSearchParams({ q: query, ...extra });
-  if (from) params.set('from', new Date(`${from}T00:00`).toISOString());
-  if (to) {
-    const end = new Date(`${to}T00:00`);
-    end.setDate(end.getDate() + 1);
-    params.set('to', end.toISOString());
-  }
+  if (from) params.set('from', startOf(from).toISOString());
+  if (to) params.set('to', startOf(to, 1).toISOString());
   const filter = params.toString();
   // Only while the first page is all there is: with older pages below it, new entries would push some out of view.
   const { data, error, reload } = useApi<any[]>(`${path}?${filter}`, older.length ? 0 : everyMs);

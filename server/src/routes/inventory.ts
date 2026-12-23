@@ -10,28 +10,54 @@ import type { Queryable } from '../db.ts';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { LINUX_USER, ROTATABLE, secretContext } from '../rotation.ts';
 import { fingerprint, fingerprintFor } from '../ssh.ts';
-import { idParam, isForeignKeyViolation, isUniqueViolation, parse, required, text, uuid } from './validate.ts';
+import { isEncrypted } from '../web.ts';
+import { idParam, isForeignKeyViolation, isUniqueViolation, line, parse, required, text, uuid } from './validate.ts';
 
 const HOSTNAME = /^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$/i;
+
+const isHostEntry = (entry: string) => {
+  const [, name, port] = /^(?:\*\.)?(.*?)(?::(\d{1,5}))?$/.exec(entry)!;
+  return (HOSTNAME.test(name) || (isIP(name) === 4 && !entry.startsWith('*'))) && (!port || (Number(port) > 0 && Number(port) < 65536));
+};
 
 const assetBody = z.object({
   name: required(80),
   enclaveId: uuid.nullable().default(null),
   archetypeId: uuid,
-  address: required(253).refine((v) => isIP(v) !== 0 || HOSTNAME.test(v), 'must be an IP address or a host name'),
-  port: z.number().int().min(1).max(65535),
+  /** A web application has webUrl instead of an address and a port. */
+  address: text(253).refine((v) => !v || isIP(v) !== 0 || HOSTNAME.test(v), 'must be an IP address or a host name').default(''),
+  port: z.number().int().min(1).max(65535).default(443),
   tlsMode: z.enum(['off', 'require', 'verify']).default('verify'),
   notes: text(500).default(''),
   /** SSH port for changing Windows passwords. Left out: stays as it is. */
   rotationPort: z.number().int().min(1).max(65535).nullable().optional(),
+  webUrl: text(500).default(''),
+  webHosts: z.array(line(260).toLowerCase().refine(isHostEntry, 'must be a host such as cdn.example.com, *.example.com or sso.example.com:8443')).max(50).default([]),
+  webUserField: line(200).default(''),
+  webPasswordField: line(200).default(''),
+  webSubmitButton: line(200).default(''),
 });
+
+/** Where an asset is. For a web application, that follows from the page where people sign in. */
+function whereabouts(b: z.infer<typeof assetBody>, protocol: string) {
+  if (protocol !== 'web') {
+    if (!b.address) throw badRequest('Address is required.');
+    return { address: b.address, port: b.port, web: [null, [], '', '', ''] };
+  }
+  const url = URL.parse(b.webUrl);
+  const host = url?.hostname.replace(/^\[|\]$/g, '') ?? '';
+  if (!url || !/^https?:$/.test(url.protocol) || !(isIP(host) || HOSTNAME.test(host))) throw badRequest('The address has to be a full one, such as https://app.example.com/login.');
+  if (url.username || url.password) throw badRequest('Leave the username and password out of the address. They belong in the vault.');
+  return { address: host, port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80), web: [url.href, [...new Set(b.webHosts)], b.webUserField, b.webPasswordField, b.webSubmitButton] };
+}
+const WEB_COLUMNS = ['web_url', 'web_hosts', 'web_user_field', 'web_password_field', 'web_submit_button'];
 
 const enclaveBody = z.object({ name: required(60), description: text(300).default('') });
 const archetypeBody = enclaveBody.extend({
-  type: z.enum(['linux', 'windows', 'database', 'network']),
-  protocol: z.enum(['ssh', 'postgres', 'rdp']),
+  type: z.enum(['linux', 'windows', 'database', 'network', 'web']),
+  protocol: z.enum(['ssh', 'postgres', 'rdp', 'web']),
   port: z.number().int().min(1).max(65535),
-});
+}).refine((b) => (b.type === 'web') === (b.protocol === 'web'), 'A web application opens in a browser, and nothing else does');
 
 async function placeOf(client: Queryable, b: { enclaveId: string | null; archetypeId: string }) {
   const archetype = (await client.query('SELECT name, type, protocol FROM archetypes WHERE id = $1 FOR SHARE', [b.archetypeId])).rows[0];
@@ -84,7 +110,7 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
       rotationKey: rotation_key && fingerprint(rotation_key),
       seenRotationKey: seen_rotation_key && fingerprint(seen_rotation_key),
       rotationKeyState: !row.rotation_port ? 'none' : !rotation_key ? (seen_rotation_key ? 'confirm' : 'unknown') : seen_rotation_key && seen_rotation_key !== rotation_key ? 'changed' : 'confirmed',
-      hostKeyState: !['ssh', 'rdp'].includes(row.protocol) ? 'none' : !host_key ? (seen_host_key ? 'confirm' : 'unknown') : seen_host_key && seen_host_key !== host_key ? 'changed' : 'confirmed',
+      hostKeyState: row.protocol === 'postgres' || (row.protocol === 'web' && !isEncrypted(row.web_url)) ? 'none' : row.web_trusted ? 'confirmed' : !host_key ? (seen_host_key ? 'confirm' : 'unknown') : seen_host_key && seen_host_key !== host_key ? 'changed' : 'confirmed',
     }));
   });
 
@@ -97,11 +123,13 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
     const id = await db
       .tx(async (client) => {
         const place = await placeOf(client, b);
+        const at = whereabouts(b, place.protocol);
         const row = await client.query(
-          'INSERT INTO assets (name, type, address, port, protocol, tls_mode, notes, enclave_id, archetype_id, rotation_port) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',
-          [b.name, place.type, b.address, b.port, place.protocol, b.tlsMode, b.notes, b.enclaveId, b.archetypeId, rotationPortOf(place, b.rotationPort)],
+          `INSERT INTO assets (name, type, address, port, protocol, tls_mode, notes, enclave_id, archetype_id, rotation_port, ${WEB_COLUMNS.join(', ')})
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
+          [b.name, place.type, at.address, at.port, place.protocol, b.tlsMode, b.notes, b.enclaveId, b.archetypeId, rotationPortOf(place, b.rotationPort), ...at.web],
         );
-        await audit.logIn(client, req.user, 'asset.onboarded', b.name, { address: b.address, port: b.port, ...place.names });
+        await audit.logIn(client, req.user, 'asset.onboarded', b.name, { address: at.web[0] ?? at.address, port: at.port, ...place.names });
         return row.rows[0].id as string;
       })
       .catch(nameTaken);
@@ -117,15 +145,19 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
         const old = (await client.query('SELECT * FROM assets WHERE id = $1 FOR UPDATE', [id])).rows[0];
         if (!old) throw notFound('Asset');
         const place = await placeOf(client, b);
+        const at = whereabouts(b, place.protocol);
         // A new address is a new server until someone confirms its host key.
-        const changed = old.address !== b.address || old.port !== b.port || old.protocol !== place.protocol;
+        const changed = old.address !== at.address || old.port !== at.port || old.protocol !== place.protocol;
+        // Each of these decides where a stored password ends up.
+        const webChanged = JSON.stringify(WEB_COLUMNS.map((c) => old[c])) !== JSON.stringify(at.web);
         const rotationPort = rotationPortOf(place, b.rotationPort === undefined ? old.rotation_port : b.rotationPort);
-        const rotationMoved = old.rotation_port !== rotationPort || old.address !== b.address;
-        if (changed || rotationMoved || old.tls_mode !== b.tlsMode) await mayRedirect(client, req.user, id);
+        const rotationMoved = old.rotation_port !== rotationPort || old.address !== at.address;
+        if (changed || webChanged || rotationMoved || old.tls_mode !== b.tlsMode) await mayRedirect(client, req.user, id);
         await client.query(
           `UPDATE assets SET name=$2, type=$3, address=$4, port=$5, protocol=$6, tls_mode=$7, notes=$8, enclave_id=$10, archetype_id=$11,
-             host_key = CASE WHEN $9 THEN NULL ELSE host_key END, seen_host_key = CASE WHEN $9 THEN NULL ELSE seen_host_key END WHERE id = $1`,
-          [id, b.name, place.type, b.address, b.port, place.protocol, b.tlsMode, b.notes, changed, b.enclaveId, b.archetypeId],
+             host_key = CASE WHEN $9 THEN NULL ELSE host_key END, seen_host_key = CASE WHEN $9 THEN NULL ELSE seen_host_key END,
+             web_trusted = web_trusted AND NOT $9, ${WEB_COLUMNS.map((c, i) => `${c}=$${12 + i}`).join(', ')}, web_refused = CASE WHEN $17 THEN '{}' ELSE web_refused END WHERE id = $1`,
+          [id, b.name, place.type, at.address, at.port, place.protocol, b.tlsMode, b.notes, changed, b.enclaveId, b.archetypeId, ...at.web, webChanged],
         );
         if (rotationMoved) {
           await client.query("UPDATE assets SET rotation_port = $2, rotation_key = NULL, seen_rotation_key = NULL, rotation_link_error = '' WHERE id = $1", [id, rotationPort]);
@@ -134,8 +166,8 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
         if (!old.rotation_port && rotationPort) {
           await client.query('UPDATE credentials c SET next_rotation_at = now() + make_interval(days => p.rotation_days) FROM policies p WHERE p.id = c.policy_id AND c.asset_id = $1', [id]);
         }
-        await audit.logIn(client, req.user, 'asset.changed', b.name, { address: b.address, port: b.port, ...place.names, tlsMode: b.tlsMode, hostKeyReset: changed, rotationPort });
-        return changed || rotationMoved;
+        await audit.logIn(client, req.user, 'asset.changed', b.name, { address: at.web[0] ?? at.address, port: at.port, ...place.names, ...(webChanged && { webHosts: at.web[1] }), tlsMode: b.tlsMode, hostKeyReset: changed, rotationPort });
+        return changed || webChanged || rotationMoved;
       })
       .catch(nameTaken);
     if (moved) await health.checkAsset(id);

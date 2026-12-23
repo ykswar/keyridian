@@ -32,11 +32,17 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -y -q xrdp xorgxrdp xterm
       - run: sudo server/test/rdp-target.sh
       - run: docker run -d --name guacd --network host guacamole/guacd:1.6.0
+      - name: Start the browser service as compose.yaml does
+        run: |
+          docker build -q -t browser browser
+          docker run -d --name browser --network host --init --read-only --tmpfs /tmp:mode=1777 --shm-size 1g --cap-drop ALL \
+            --security-opt no-new-privileges:true --security-opt seccomp=browser/seccomp.json -e KEYRIDIAN_BROWSER_LISTEN=127.0.0.1:4823 browser
       - run: npm test
         env:
           TEST_GUACD: '4822'
+          TEST_BROWSER: '4823'
       - if: failure()
-        run: docker logs guacd
+        run: docker logs guacd; docker logs browser
       - run: npm audit --omit=dev --audit-level=high
 
   # Windows runners cannot run Linux containers, so the guacd image goes there as a plain file system.

@@ -331,6 +331,12 @@ export async function openDesktop(
   return talk(guacd, 'rdp', screen, (name) => String(settings[name] ?? ''), handlers);
 }
 
+/** The screen of a browser that runs next to Keyridian. */
+export const openScreen = (guacd: { host: string; port: number }, at: { host: string; port: number; password: string }, screen: Screen, handlers: Handlers): Promise<Desktop> => {
+  const settings: Record<string, string> = { hostname: at.host, port: String(at.port), password: at.password, 'disable-copy': 'true', 'disable-paste': 'true', 'disable-audio': 'true' };
+  return talk(guacd, 'vnc', screen, (name) => settings[name] ?? '', handlers);
+};
+
 /** A second, read-only view of a session that is already open. */
 export const joinDesktop = (guacd: { host: string; port: number }, id: string, handlers: Handlers): Promise<Desktop> =>
   talk(guacd, id, { width: 1280, height: 800 }, (name) => (name === 'read-only' ? 'true' : ''), handlers);

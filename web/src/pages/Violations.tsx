@@ -29,7 +29,7 @@ export function Violations() {
         ]} />
         <Problem>{error}</Problem>
         <section className="card col">
-          <p className="soft small">Commands on Linux that a rule stopped before they ran, and programs or windows on Windows that a rule closed right after they opened.{me.can('assets.view') && <> The rules are in <Link to="/policies?tab=commands">Policies</Link>.</>}</p>
+          <p className="soft small">Commands on Linux that a rule stopped before they ran, and programs or windows on Windows that a rule closed right after they opened, and pages of web applications that a rule kept shut.{me.can('assets.view') && <> The rules are in <Link to="/policies?tab=commands">Policies</Link>.</>}</p>
           <div className="row" style={{ alignItems: 'flex-end' }}>
             {search('Command, person, server, rule')}
             {dates}
@@ -37,7 +37,7 @@ export function Violations() {
           </div>
           <div className="scroll">
             <table className="log" style={{ minWidth: 980 }}>
-              {rows.length > 0 && <thead><tr><th>Time</th><th>Who</th><th>Access</th><th>Enclave</th><th>Command or program</th><th>Rule</th><th>What happened</th><th /></tr></thead>}
+              {rows.length > 0 && <thead><tr><th>Time</th><th>Who</th><th>Access</th><th>Enclave</th><th>Command, program or page</th><th>Rule</th><th>What happened</th><th /></tr></thead>}
               <tbody>
                 {rows.map((v) => (
                   <tr key={v.id}>

@@ -169,3 +169,18 @@ dl.facts dd { margin: 0; }
 .desktop { background: var(--term); height: min(620px, 60vh); display: grid; place-items: center; overflow: hidden; }
 .desktop.tall { height: calc(100vh - 250px); min-height: 320px; }
 .desktop.tall:focus { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* Reports on paper: black on white, without the parts that only work on a screen */
+.print-only { display: none; }
+@media print {
+  @page { size: A4 landscape; margin: 12mm; }
+  :root[data-mode] { color-scheme: light; --bg: #fff; --surf: #fff; --line: #ccc; --muted: #444; --soft: #222; --ink: #000; --acc: #000; --bad: #a00016; --warn: #6b4c00; }
+  .nav, .page-head .chips, .no-print { display: none !important; }
+  .print-only { display: block; }
+  .app { display: block; }
+  .main, .card { padding: 0; }
+  .scroll { overflow: visible; }
+  .log { min-width: 0 !important; font-size: 11px; }
+  .log tr { break-inside: avoid; }
+  .log .link { color: inherit; text-decoration: none; }
+}

@@ -9,6 +9,8 @@ import { generatePassword, Vault } from '../src/crypto.ts';
 import { RecordingStore } from '../src/recorder.ts';
 import { scramVerifier } from '../src/rotation.ts';
 import { csvCell } from '../src/routes/insight.ts';
+import { rotationState } from '../src/routes/reports.ts';
+import type { AccountState } from '../src/routes/reports.ts';
 import { checkTotp, currentStep, totpAt } from '../src/totp.ts';
 
 test('a vault value opens only with its own context and key', () => {
@@ -86,4 +88,25 @@ test('configuration refuses unsafe values', () => {
   assert.throws(() => loadConfig({ ...good, KEYRIDIAN_PUBLIC_URL: 'http://pam.example' }), /https/);
   assert.throws(() => loadConfig({ ...good, KEYRIDIAN_MASTER_KEY: 'c2hvcnQ=' }), /32 random bytes/);
   assert.throws(() => loadConfig({ ...good, KEYRIDIAN_SETUP_TOKEN: 'short' }), /16 characters/);
+});
+
+test('a report says why a password was not rotated', () => {
+  const now = new Date('2026-06-30T00:00:00Z');
+  const day = (n: number) => new Date(now.getTime() - n * 86_400_000);
+  const base: AccountState = {
+    kind: 'password', type: 'linux', protocol: 'ssh', username: 'app', rotation_port: null, rotatable: true, rotation_days: 30, rotate_after_use: false,
+    next_rotation_at: day(-5), created_at: day(100), tried_at: null, tried_ok: null, tried_error: null, rotated_at: day(25),
+  };
+  const state = (change: Partial<AccountState>, to = now) => {
+    const s = rotationState({ ...base, ...change }, to, now);
+    return [s.status, s.withinPolicy, s.reason];
+  };
+  assert.deepEqual(state({ tried_at: day(2), tried_ok: true, rotated_at: day(2) }), ['rotated', 'yes', '']);
+  assert.deepEqual(state({ tried_at: day(1), tried_ok: false, tried_error: 'No route' }), ['failed', 'yes', 'The last try failed: No route']);
+  assert.deepEqual(state({}), ['waiting', 'yes', 'It is not due yet']);
+  assert.deepEqual(state({ rotated_at: null, next_rotation_at: day(3) }).slice(0, 2), ['overdue', 'no']);
+  assert.deepEqual(state({ rotation_days: null }), ['manual', 'no schedule', 'The policy has no rotation schedule']);
+  assert.deepEqual(state({ rotatable: false, type: 'windows', protocol: 'rdp' }), ['manual', 'yes', 'Rotation is turned off for this asset']);
+  assert.match(state({ rotatable: false, type: 'windows', protocol: 'rdp', rotation_port: 22 })[2], /Domain accounts/);
+  assert.deepEqual(state({ rotated_at: null }, day(60)), ['overdue', 'no', 'Never rotated. No rotation was tried in this period']);
 });

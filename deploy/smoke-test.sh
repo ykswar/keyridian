@@ -24,5 +24,25 @@ call POST "/credentials/$account/rotate" | tee /dev/stderr | jq -e .ok >/dev/nul
 call POST /health/run | jq -r '.[] | "\(.id): \(.status) \(.detail)"'
 docker compose exec -T app node -e "require('net').connect(4822, 'guacd').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"
 echo "The desktop gateway answers."
+
+web=$(call GET /archetypes | jq -r '.[] | select(.name == "Web application").id')
+shop=$(call POST /assets "{\"name\":\"demo-web\",\"archetypeId\":\"$web\",\"webUrl\":\"https://demo-web:8443/\"}" | jq -r .id)
+key=$(call GET /assets | jq -r '.[] | select(.name == "demo-web").seenHostKey')
+call POST "/assets/$shop/confirm-host-key" "{\"fingerprint\":\"$key\"}" >/dev/null
+roles=$(call GET /roles | jq -c '[.roles[] | select(.name == "Administrator").id]')
+open=$(call POST /policies "{\"name\":\"Smoke\",\"approvalsRequired\":0,\"maxMinutes\":30,\"ticketRequired\":false,\"allowReveal\":false,\"rotationDays\":null,\"rotateAfterUse\":false,\"passwordLength\":24,\"requesterRoles\":$roles}" | jq -r .id)
+account=$(call POST /credentials "{\"assetId\":\"$shop\",\"username\":\"webadmin\",\"kind\":\"password\",\"secret\":\"Web-demo-1\",\"policyId\":\"$open\"}" | jq -r .id)
+request=$(call POST /requests "{\"credentialId\":\"$account\",\"mode\":\"session\",\"reason\":\"Smoke test\",\"minutes\":5}" | jq -r .id)
+echo "A session on the web application:"
+docker compose exec -T -e COOKIE="$(awk '!/^# / && NF >= 7 { printf "%s=%s; ", $6, $7 }' "$jar")" -e REQUEST="$request" app node -e '
+  const socket = new WebSocket(`ws://127.0.0.1:8080/api/terminal?request=${process.env.REQUEST}`, { headers: { cookie: process.env.COOKIE, origin: process.env.KEYRIDIAN_PUBLIC_URL } });
+  const done = (code, text) => (console.log(text), process.exit(code));
+  socket.onmessage = ({ data }) => { const m = JSON.parse(data); if (m.t === "login") done(m.state === "ok" ? 0 : 1, `sign-in: ${m.state}`); if (m.t === "end") done(1, m.reason); };
+  socket.onerror = (e) => done(1, `no connection: ${e.message}`);
+  setTimeout(() => done(1, "no answer"), 60000);'
+sleep 1
+call GET /commands | jq -r '.[].command'
+call GET /commands | jq -e 'map(.command) | index("GET https://demo-web:8443/people")' >/dev/null
+call POST /health/run | jq -e '.[] | select(.id == "records-assets").status == "ok"' >/dev/null
 curl -fsSk https://localhost/ | grep -q '<div id="root">'
 echo "Smoke test passed."

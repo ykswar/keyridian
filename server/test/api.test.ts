@@ -24,7 +24,7 @@ test('setup needs the token and works once', async () => {
 });
 
 test('every route but the public ones refuses a caller without a login', async () => {
-  const paths = ['/api/requests', '/api/records', '/api/assets', '/api/credentials', '/api/policies', '/api/users', '/api/roles', '/api/health', '/api/audit', '/api/audit/export.csv', '/api/reports', '/api/settings', '/api/dashboard', '/api/search?q=a', '/api/enclaves', '/api/archetypes', '/api/command-rules', '/api/commands', '/api/commands/export.csv', '/api/matrix', '/api/matrix/export.csv', '/api/violations', '/api/violations/summary', '/api/violations/export.csv'];
+  const paths = ['/api/requests', '/api/records', '/api/assets', '/api/credentials', '/api/policies', '/api/users', '/api/roles', '/api/health', '/api/audit', '/api/audit/export.csv', '/api/reports/compliance', '/api/reports/people.csv', '/api/reports/usage', '/api/settings', '/api/dashboard', '/api/search?q=a', '/api/enclaves', '/api/archetypes', '/api/command-rules', '/api/commands', '/api/commands/export.csv', '/api/matrix', '/api/matrix/export.csv', '/api/violations', '/api/violations/summary', '/api/violations/export.csv'];
   for (const path of paths) assert.equal((await server.client().call('GET', path)).status, 401, path);
 });
 
@@ -39,7 +39,7 @@ test('each role reaches only its own menus', async () => {
   const { client: user } = await addPerson(server, admin, 'plain', 'User');
   const { client: auditor } = await addPerson(server, admin, 'auditor', 'Auditor');
   const status = async (c: Client, method: string, path: string, body?: unknown) => (await c.call(method, path, body)).status;
-  for (const path of ['/api/assets', '/api/credentials', '/api/users', '/api/audit', '/api/settings', '/api/health', '/api/reports', '/api/enclaves', '/api/command-rules', '/api/commands', '/api/matrix', '/api/violations', '/api/violations/export.csv']) assert.equal(await status(user, 'GET', path), 403, path);
+  for (const path of ['/api/assets', '/api/credentials', '/api/users', '/api/audit', '/api/settings', '/api/health', '/api/reports/access', '/api/reports/violations.csv', '/api/enclaves', '/api/command-rules', '/api/commands', '/api/matrix', '/api/violations', '/api/violations/export.csv']) assert.equal(await status(user, 'GET', path), 403, path);
   assert.equal(await status(auditor, 'GET', '/api/audit'), 200);
   assert.equal(await status(auditor, 'POST', '/api/assets', {}), 403);
   assert.equal(await status(auditor, 'POST', '/api/policies', {}), 403);
@@ -228,4 +228,36 @@ test('the user matrix follows the policies', async () => {
   const auditorRole = (await admin.ok('GET', '/api/roles')).roles.find((r: any) => r.name === 'Auditor').id;
   await admin.ok('PUT', `/api/users/${id}`, { name: 'Matrix', roleId: auditorRole, active: true });
   assert.equal(await cell(), undefined);
+});
+
+test('reports cover the period and the enclave that were asked for', async () => {
+  const { client: person } = await addPerson(server, admin, 'reported', 'User');
+  const { id: enclave } = await admin.ok('POST', '/api/enclaves', { name: 'Report zone' });
+  const { id: assetId } = await admin.asset('Linux', { name: 'report-host', enclaveId: enclave, address: '127.0.0.1', port: 9 });
+  const policyId = (await admin.ok('GET', '/api/policies')).find((p: any) => p.name === 'Standard').id;
+  const add = async (username: string) => (await admin.ok('POST', '/api/credentials', { assetId, username, kind: 'password', secret: 'x', policyId })).id;
+  const [broken, fresh] = [await add('broken'), await add('fresh')];
+  assert.equal((await admin.ok('POST', `/api/credentials/${broken}/rotate`)).ok, false);
+  const { id: request } = await person.ok('POST', '/api/requests', { credentialId: fresh, mode: 'reveal', reason: 'Console work', minutes: 30 });
+  await admin.ok('POST', `/api/requests/${request}/decision`, { decision: 'approve' });
+  await person.ok('POST', `/api/requests/${request}/reveal`);
+
+  const get = (name: string, more = '') => admin.ok('GET', `/api/reports/${name}?enclave=${enclave}${more}`);
+  const rows = await get('compliance');
+  assert.deepEqual(rows.map((r: any) => [r.account, r.status, r.failures]), [['broken', 'failed', 1], ['fresh', 'waiting', 0]]);
+  assert.match(rows[0].reason, /The last try failed: ./);
+  assert.match(rows[1].reason, /Never rotated/);
+  assert.match((await admin.call('GET', `/api/reports/compliance.csv?enclave=${enclave}`)).body, /"report-host","broken","Linux","Report zone","Standard","failed"/);
+
+  const used = await get('access');
+  assert.deepEqual(used.map((r: any) => [r.person, r.account, r.kind, r.approved_by]), [['reported person', 'fresh', 'reveal', 'Ada Admin']]);
+  const me = (await get('people')).find((p: any) => p.username === 'reported');
+  assert.deepEqual([me.enclaves, me.accounts, me.requests], [['Report zone'], 2, 1]);
+  assert.deepEqual(await get('violations'), []);
+  assert.equal((await get('usage')).accounts[0].requests, 1);
+
+  const past = '&from=2020-01-01T00:00:00Z&to=2020-02-01T00:00:00Z';
+  for (const name of ['compliance', 'access', 'people']) assert.deepEqual(await get(name, past), [], name);
+  assert.equal((await admin.call('GET', '/api/reports/access?from=2020-02-01T00:00:00Z&to=2020-01-01T00:00:00Z')).status, 400);
+  assert.deepEqual(await admin.ok('GET', '/api/reports/compliance?enclave=none').then((all: any[]) => all.filter((r) => r.asset === 'report-host')), []);
 });

@@ -30,7 +30,7 @@ interface Row {
   asset_name: string;
   address: string;
   port: number;
-  protocol: 'ssh' | 'postgres' | 'rdp';
+  protocol: 'ssh' | 'postgres' | 'rdp' | 'web';
   host_key: string | null;
   type: string;
   rotation_port: number | null;
@@ -108,7 +108,7 @@ export class Rotator {
       } else if (row.protocol === 'ssh') {
         (await connect(row, { username: row.username, kind: row.kind, secret })).end();
       } else {
-        return { state: 'error', message: 'This version cannot sign in over RDP.' };
+        return { state: 'error', message: row.protocol === 'web' ? 'Keyridian signs in to web applications only when someone opens a session.' : 'This version cannot sign in over RDP.' };
       }
       return { state: 'ok' };
     } catch (error) {
@@ -233,6 +233,7 @@ export class Rotator {
            next_rotation_at = now() + make_interval(days => $3::int) WHERE id = $1`,
         [row.id, box, row.rotation_days],
       );
+      await client.query('INSERT INTO rotations (credential_id, ok, actor) VALUES ($1, true, $2)', [row.id, actor.name]);
       await this.#audit.logIn(client, actor, 'credential.rotated', `${row.username} on ${row.asset_name}`, detail);
     });
   }
@@ -244,6 +245,7 @@ export class Rotator {
            pending_secret = CASE WHEN $2 = 'uncertain' THEN pending_secret END WHERE id = $1`,
         [row.id, state, message.slice(0, 500)],
       );
+      await client.query('INSERT INTO rotations (credential_id, ok, error, actor) VALUES ($1, false, $2, $3)', [row.id, message.slice(0, 500), actor.name]);
       await this.#audit.logIn(client, actor, 'credential.rotation_failed', `${row.username} on ${row.asset_name}`, { state, error: message.slice(0, 500) });
     });
   }

@@ -124,7 +124,7 @@ export function CommandList({ sessionId, live, at, onPick }: { sessionId: string
   const current = at === undefined ? -1 : data.findLastIndex((c) => c.offset_ms <= at);
   return (
     <section className="col" style={{ gap: 8 }} aria-label="Commands and programs">
-      <h3>{plural(data.length, 'command or program', 'commands and programs')}</h3>
+      <h3>{plural(data.length, 'entry in the activity log', 'entries in the activity log')}</h3>
       {data.length > 0 && (
         <ol className="commands">
           {data.map((c, i) => {

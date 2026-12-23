@@ -29,7 +29,7 @@ function AddAccount({ onClose, onDone }: { onClose: () => void; onDone: () => vo
           {assets?.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         </select>
       </Field>
-      <Field label="Username on the asset" hint={asset?.type === 'windows' ? 'A local account by its name, a domain account as DOMAIN\\name.' : undefined}><input className="input" required autoComplete="off" value={form.username} onChange={(e) => set({ username: e.target.value })} /></Field>
+      <Field label="Username on the asset" hint={asset?.type === 'windows' ? 'A local account by its name, a domain account as DOMAIN\\name.' : asset?.type === 'web' ? 'What goes into the username field of the sign-in page. Keyridian changes these passwords only when you do it by hand.' : undefined}><input className="input" required autoComplete="off" value={form.username} onChange={(e) => set({ username: e.target.value })} /></Field>
       {asset?.protocol === 'ssh' && <Chips label="Signs in with" value={form.kind} options={[['password', 'Password'], ['ssh_key', 'SSH key']]} onChange={(kind) => set({ kind, secret: '' })} />}
       <SecretField kind={form.kind} value={form.secret} onChange={(secret) => set({ secret })} />
       <Field label="Policy">
@@ -63,7 +63,7 @@ function ChangeAccount({ account, onClose, onDone }: { account: any; onClose: ()
 
 function RotationState({ c }: { c: any }) {
   if (c.rotating) return <span className="warn">Rotating now</span>;
-  if (!c.rotatable) return <><span className="muted">By hand</span>{c.asset_type === 'windows' && <div className="muted tiny">{c.protocol === 'rdp' && !c.rotation_port ? 'Rotation is off for this asset' : 'Domain account'}</div>}</>;
+  if (!c.rotatable) return <><span className="muted">By hand</span>{c.asset_type === 'windows' && <div className="muted tiny">{c.protocol === 'rdp' && !c.rotation_port ? 'Rotation is off for this asset' : 'Domain account'}</div>}{c.asset_type === 'web' && <div className="muted tiny">Web application</div>}</>;
   if (c.rotation_state === 'failed') return <><span className="bad">Failed, nothing was changed</span><div className="muted tiny">{c.rotation_error}</div></>;
   if (c.rotation_state === 'uncertain') return <><span className="bad">Failed, needs a look</span><div className="muted tiny">{c.rotation_error}. Both the old and the new password are kept.</div></>;
   return <>{when(c.last_rotated_at, 'Not yet')}</>;
@@ -116,11 +116,11 @@ export function Credentials() {
                     <td>{c.rotatable ? when(c.next_rotation_at, 'No schedule') : ''}</td>
                     <td className="actions">
                       {manage && <>
-                        <button className="link" disabled={action.busy} onClick={() => act(async () => {
+                        {c.protocol !== 'web' && <button className="link" disabled={action.busy} onClick={() => act(async () => {
                           const r = await api('POST', `/credentials/${c.id}/test`);
                           if (r.state !== 'ok') throw new Error(`${c.username} on ${c.asset}: ${r.message}`);
                           return `${c.username} on ${c.asset}: the stored ${c.kind === 'ssh_key' ? 'key' : 'password'} works.`;
-                        })}>Test</button>
+                        })}>Test</button>}
                         {c.rotatable && <button className="link" disabled={action.busy || c.rotating} onClick={() => act(async () => {
                           const r = await api('POST', `/credentials/${c.id}/rotate`);
                           if (!r.ok) throw new Error(`${c.username} on ${c.asset}: ${r.error}`);

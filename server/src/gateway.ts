@@ -10,18 +10,23 @@ import type { GuardState, Opened } from './guard.ts';
 import type { Config } from './config.ts';
 import type { Vault } from './crypto.ts';
 import type { Db, Queryable } from './db.ts';
-import { clampScreen, filterInput, joinDesktop, openDesktop } from './desktop.ts';
+import { clampScreen, filterInput, joinDesktop, openDesktop, openScreen } from './desktop.ts';
 import type { Desktop, Screen } from './desktop.ts';
 import { conflict, forbidden, HttpError, messageOf, notFound } from './errors.ts';
 import type { Recorder, RecordingStore } from './recorder.ts';
 import { secretContext } from './rotation.ts';
 import type { SettingsStore } from './settings.ts';
 import { connect, shell } from './ssh.ts';
+import { describePage, openBrowser, PageLog, readingsOfPage } from './web.ts';
+import type { Browser, LoginState, WebAsk } from './web.ts';
 
 const BACKLOG_CHARS = 200_000;
 const HIGH_WATER = 1024 * 1024;
 const MAX_WAITING_INPUT = 1024 * 1024;
 const CLOSE_FIRST_MS = 1000;
+
+/** What people can open a session on. */
+export const SESSION_PROTOCOLS = ['ssh', 'rdp', 'web'];
 
 export const recordingKeyContext = (sessionId: string) => `recording-key:${sessionId}`;
 
@@ -56,6 +61,8 @@ interface Live {
   reader: CommandReader | null;
   /** What Windows Guard reports from inside a Windows desktop. Null for a terminal. */
   guard: { watch: GuardWatch; tell: (line: string) => void } | null;
+  /** The browser of a session on a web application. */
+  web: { browser: Browser; log: PageLog; stopped: PageLog; signingIn: boolean } | null;
   /** Input is handled one message at a time, because a line is checked before it runs. On a desktop, this keeps the log in order. */
   input: Promise<void>;
   waitingInput: number;
@@ -91,8 +98,9 @@ export class Gateway {
   #log: FastifyBaseLogger;
   #rules: CommandRules;
   #guacd: Config['guacd'];
+  #browser: Config['browser'];
 
-  constructor(deps: { rules: CommandRules; guacd: Config['guacd']; db: Db; vault: Vault; audit: Audit; store: RecordingStore; settings: SettingsStore; log: FastifyBaseLogger }) {
+  constructor(deps: { rules: CommandRules; guacd: Config['guacd']; browser: Config['browser']; db: Db; vault: Vault; audit: Audit; store: RecordingStore; settings: SettingsStore; log: FastifyBaseLogger }) {
     this.#db = deps.db;
     this.#vault = deps.vault;
     this.#audit = deps.audit;
@@ -101,6 +109,7 @@ export class Gateway {
     this.#log = deps.log;
     this.#rules = deps.rules;
     this.#guacd = deps.guacd;
+    this.#browser = deps.browser;
   }
 
   state(id: string): { locked: boolean; lockedBy: string; expiresAt: Date; guard: GuardState | null } | null {
@@ -110,7 +119,8 @@ export class Gateway {
 
   async #grant(requestId: string, userId: string) {
     const grant = await this.#db.one(
-      `SELECT r.id, r.expires_at, r.credential_id, c.username, c.kind, c.secret, a.name AS asset_name, a.address, a.port, a.protocol, a.host_key, a.type, a.enclave_id, a.archetype_id, a.id AS asset_id, a.guard_seen_at
+      `SELECT r.id, r.expires_at, r.credential_id, c.username, c.kind, c.secret, a.name AS asset_name, a.address, a.port, a.protocol, a.host_key, a.type, a.enclave_id, a.archetype_id, a.id AS asset_id, a.guard_seen_at,
+              a.web_url, a.web_hosts, a.web_user_field, a.web_password_field, a.web_submit_button
        FROM requests r JOIN credentials c ON c.id = r.credential_id JOIN assets a ON a.id = c.asset_id
        WHERE r.id = $1 AND r.requester_id = $2 AND r.mode = 'session' AND r.status = 'approved' AND r.expires_at > now()`,
       [requestId, userId],
@@ -121,9 +131,10 @@ export class Gateway {
 
   async open(owner: WebSocket, requestId: string, user: Actor & { id: string; loginHash: string }, size: { cols: number; rows: number } & Screen): Promise<void> {
     const grant = await this.#grant(requestId, user.id);
-    if (!['ssh', 'rdp'].includes(grant.protocol)) throw conflict('Sessions open on SSH and RDP assets only.');
+    if (!SESSION_PROTOCOLS.includes(grant.protocol)) throw conflict('Sessions open on SSH, RDP and web assets only.');
     const guacd = this.#guacd;
-    if (grant.protocol === 'rdp' && !guacd) throw conflict('The desktop gateway (guacd) is not set up on this Keyridian server.');
+    if (grant.protocol !== 'ssh' && !guacd) throw conflict('The desktop gateway (guacd) is not set up on this Keyridian server.');
+    if (grant.protocol === 'web' && !this.#browser) throw conflict('The browser service is not set up on this Keyridian server.');
     if (this.#opening.has(requestId) || [...this.#live.values()].some((l) => l.requestId === requestId)) {
       throw conflict('A session for this request is already open.');
     }
@@ -143,9 +154,24 @@ export class Gateway {
     try {
       const secret = this.#vault.decrypt(grant.secret, secretContext(grant.credential_id)).toString();
       let desktop: Desktop | null = null;
+      let browser: Browser | null = null;
+      // The browser opens nothing before signIn(), so there is a session by the time it asks.
+      const inBrowser = (handle: (live: Live) => void) => void (id && this.#live.has(id) && handle(this.#live.get(id)!));
       if (grant.protocol === 'rdp') {
         desktop = await openDesktop(guacd!, grant, { username: grant.username, secret }, size, { onData: (text) => onOutput(text), onClose: (reason) => onGone(reason), onGuard: (line) => onGuard(line) });
         link = { ...desktop, resize: () => {} };
+      } else if (grant.protocol === 'web') {
+        const opened = (browser = await openBrowser(this.#browser!, grant, { username: grant.username, secret }, size, {
+          onAsk: (ask) => inBrowser((live) => this.#asked(live, ask)),
+          onMoved: (url) => inBrowser((live) => this.#moved(live, url)),
+          onLogin: (state) => inBrowser((live) => this.#signedIn(live, state)),
+          onRefused: (host) => this.#refused(grant.asset_id, host),
+          onClose: () => onGone('The browser was closed'),
+        }));
+        // Known from here on, so that a failure below closes the browser too.
+        link = { write: () => {}, resize: () => {}, pause: () => {}, resume: () => {}, close: opened.close };
+        const screen = (desktop = await openScreen(guacd!, opened.screen, size, { onData: (text) => onOutput(text), onClose: (reason) => onGone(reason) }));
+        link = { ...screen, resize: () => {}, close: () => (screen.close(), opened.close()) };
       } else {
         const ssh = await connect(grant, { username: grant.username, kind: grant.kind, secret });
         ssh.on('error', (error) => this.#log.warn({ err: error, session: id }, 'ssh error'));
@@ -192,6 +218,7 @@ export class Gateway {
         scope: { type: grant.type, enclaveId: grant.enclave_id, archetypeId: grant.archetype_id },
         reader: desktop ? null : new CommandReader(size.cols, size.rows),
         guard: desktop && grant.type === 'windows' ? { watch: new GuardWatch(!!grant.guard_seen_at), tell: desktop.tell } : null,
+        web: browser && { browser, log: new PageLog(), stopped: new PageLog(), signingIn: true },
         input: Promise.resolve(),
         waitingInput: 0,
         backlog: '',
@@ -205,6 +232,7 @@ export class Gateway {
       for (const text of early.splice(0)) onOutput(text);
       for (const line of earlyGuard.splice(0)) onGuard(line);
       if (gone) onGone(gone);
+      else browser?.signIn();
     } catch (error) {
       link?.close();
       if (id && !this.#live.has(id)) {
@@ -341,6 +369,60 @@ export class Gateway {
     if (watch.isNews(rule)) await this.#stopDesktop(live, rule, describe(opened));
   }
 
+  /** A browser wants to open a page or send something. It waits for the answer. */
+  #asked(live: Live, ask: WebAsk): void {
+    const { browser, log, stopped } = live.web!;
+    if (live.ending || live.expiresAt.getTime() <= Date.now()) return browser.answer(ask.id, false);
+    const what = describePage(ask.method, ask.url);
+    const rule = this.#rules.find(readingsOfPage(ask.method, ask.url), live.scope);
+    if (rule) {
+      browser.answer(ask.id, false);
+      if (stopped.entry(`${rule.id} ${what}`)) this.#orEnd(live, this.#stopDesktop(live, rule, what));
+      return;
+    }
+    const entry = ask.what === 'read' ? null : log.entry(what, ask.what === 'page');
+    if (!entry) return browser.answer(ask.id, true);
+    // Written down first, as with a command.
+    this.#orEnd(live, this.#inOrder(live, () => this.#logCommand(this.#db.pool, live, entry, 'run', '')).then(() => browser.answer(ask.id, !live.ending)));
+  }
+
+  #moved(live: Live, url: string): void {
+    if (live.ending) return;
+    const { browser, log, stopped } = live.web!;
+    const what = describePage('GET', url);
+    const rule = this.#rules.find(readingsOfPage('GET', url), live.scope);
+    if (rule) {
+      browser.leave(url);
+      if (stopped.entry(`${rule.id} ${what}`)) this.#orEnd(live, this.#stopDesktop(live, rule, what));
+      return;
+    }
+    const entry = log.entry(what, true);
+    if (entry) this.#orEnd(live, this.#inOrder(live, () => this.#logCommand(this.#db.pool, live, entry, 'run', '')));
+  }
+
+  #signedIn(live: Live, state: LoginState): void {
+    if (live.ending) return;
+    live.web!.signingIn = false;
+    live.lastInput = Date.now();
+    send(live.owner, { t: 'login', state });
+    if (state !== 'ok') this.#orEnd(live, this.#audit.log(live.actor, 'session.login_failed', live.label, { session: live.id, why: state === 'no-form' ? 'No sign-in form was found' : 'The application did not accept the sign-in' }));
+  }
+
+  /** Remembers which hosts the pages of an asset asked for in vain, so that an administrator can allow them. */
+  #refused(assetId: string, host: string): void {
+    this.#db.pool
+      .query('UPDATE assets SET web_refused = array_append(web_refused, $2) WHERE id = $1 AND $2 <> ALL(web_refused) AND cardinality(web_refused) < 50', [assetId, host])
+      .catch((error) => this.#log.warn({ err: error }, 'a refused host was not saved'));
+  }
+
+  /** What cannot be written down must not go on. */
+  #orEnd(live: Live, work: Promise<unknown>): void {
+    work.catch((error) => {
+      this.#log.error({ err: error, session: live.id }, 'what a browser did could not be handled');
+      return this.end(live.id, 'What was opened could not be logged, so the session was stopped');
+    });
+  }
+
   async #stopDesktop(live: Live, rule: CommandRule, what: string): Promise<void> {
     if (rule.action !== 'block') {
       live.locked = true;
@@ -397,7 +479,7 @@ export class Gateway {
         return;
       }
       if (message.t === 'i' && typeof message.d === 'string' && !reader) {
-        const input = filterInput(message.d, live.locked || live.expiresAt.getTime() <= Date.now());
+        const input = filterInput(message.d, live.locked || !!live.web?.signingIn || live.expiresAt.getTime() <= Date.now());
         if (!input) return void this.end(live.id, 'The browser sent something Keyridian does not understand');
         if (input.active) live.lastInput = Date.now();
         if (input.keep) link.write(input.keep);

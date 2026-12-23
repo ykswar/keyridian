@@ -8,6 +8,7 @@ import type { Context } from '../context.ts';
 import { hashPassword } from '../crypto.ts';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { ALL_PERMISSIONS, PERMISSIONS } from '../permissions.ts';
+import { readingsOfPage } from '../web.ts';
 import { settingsSchema } from '../settings.ts';
 import type { Settings } from '../settings.ts';
 import { idParam, isForeignKeyViolation, isUniqueViolation, line, parse, required, text, uuid } from './validate.ts';
@@ -27,8 +28,8 @@ const policyBody = z.object({
 
 const commandRuleBody = z.object({
   name: line(60).min(1, 'is required').refine((s) => !s.includes('"'), 'cannot contain a double quote'),
-  kind: z.enum(['command', 'contains', 'window']),
-  platform: z.enum(['any', 'linux', 'windows']).default('any'),
+  kind: z.enum(['command', 'contains', 'window', 'page']),
+  platform: z.enum(['any', 'linux', 'windows', 'web']).default('any'),
   patterns: z.array(line(200).min(2, 'needs at least 2 characters')).min(1, 'needs at least one line').max(50)
     .refine((all) => all.every((p) => /[^*\s]/.test(p)), 'cannot be only * signs'),
   action: z.enum(['block', 'suspend', 'terminate']),
@@ -120,7 +121,8 @@ export async function controlRoutes(app: FastifyInstance, ctx: Context): Promise
 
   const saveRule = async (user: User, id: string | null, body: unknown) => {
     const b = parse(commandRuleBody, body);
-    const values = [b.name, b.kind, b.patterns, b.action, b.note, b.enabled, [...new Set(b.enclaveIds)], [...new Set(b.archetypeIds)], b.kind === 'window' ? 'windows' : b.platform];
+    const values = [b.name, b.kind, b.patterns, b.action, b.note, b.enabled, [...new Set(b.enclaveIds)], [...new Set(b.archetypeIds)], b.kind === 'window' ? 'windows' : b.kind === 'page' ? 'web' : b.platform];
+    if (b.platform === 'web' && b.kind !== 'page') throw badRequest('A rule for web applications looks at the address of a page.');
     const saved = await db
       .tx(async (client) => {
         const known = await client.query(
@@ -160,7 +162,11 @@ export async function controlRoutes(app: FastifyInstance, ctx: Context): Promise
 
   /** Lets someone try a rule on an example line before saving it. */
   app.post('/api/command-rules/try', { config: { access: 'policies.manage' } }, async (req) => {
-    const b = parse(commandRuleBody.pick({ kind: true, patterns: true }).extend({ line: z.string().max(1000), type: z.enum(['linux', 'windows', 'database', 'network']) }), req.body);
+    const b = parse(commandRuleBody.pick({ kind: true, patterns: true }).extend({ line: z.string().max(1000), type: z.enum(['linux', 'windows', 'database', 'network', 'web']) }), req.body);
+    if (b.kind === 'page') {
+      const [, method, address] = /^(?:([A-Z]+)\s+)?(.*)$/.exec(b.line.trim())!;
+      return { matches: readingsOfPage(method ?? 'GET', address).some((reading) => ruleMatches(b, reading, 'web')) };
+    }
     return { matches: b.kind === 'window' ? titleMatches(b, b.line) : ruleMatches(b, b.line, b.type) };
   });
 

@@ -56,13 +56,13 @@ export function Records() {
           <h2>Recordings</h2>
           <div className="scroll">
             <table className="log" style={{ minWidth: 820 }}>
-              {past.length > 0 && <thead><tr><th>Who</th><th>Access</th><th>Started</th><th>Length</th><th>Commands</th><th>How it ended</th><th>Reason</th><th /></tr></thead>}
+              {past.length > 0 && <thead><tr><th>Who</th><th>Access</th><th>Started</th><th>Length</th><th>Activity</th><th>How it ended</th><th>Reason</th><th /></tr></thead>}
               <tbody>
                 {past.map((r) => (
                   <tr key={r.id}>
                     <td className="name">{r.person}</td><td>{r.account} on {r.asset}</td><td>{when(r.started_at)}</td>
                     <td>{duration(r.duration_ms)}<div className="muted tiny">{size(r.recording_bytes)}</div></td>
-                    <td>{r.kind === 'desktop' ? <span className="muted">Desktop</span> : r.commands}{r.violations > 0 && <div className="bad tiny">{plural(r.violations, 'stopped', 'stopped')}</div>}</td>
+                    <td>{r.asset_type === 'web' ? plural(r.commands, 'page') : r.kind === 'desktop' ? <span className="muted">Desktop</span> : r.commands}{r.violations > 0 && <div className="bad tiny">{plural(r.violations, 'stopped', 'stopped')}</div>}</td>
                     <td>{r.end_reason}{r.recording_state === 'partial' && <div className="warn tiny">Incomplete recording</div>}</td>
                     <td style={{ maxWidth: 220 }}>{r.reason}{r.ticket && <div className="muted tiny">{r.ticket}</div>}</td>
                     <td className="actions">{r.recording_state === 'purged' ? <span className="muted">Removed</span> : <button className="link" onClick={() => setOpen({ row: r, view: 'replay' })}>Replay</button>}</td>
