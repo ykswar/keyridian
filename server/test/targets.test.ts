@@ -191,7 +191,10 @@ test('command rules stop a line before it runs, and every command is logged', as
   assert.ok(socket.messages.some((m) => m.t === 'lock' && m.v && m.by === 'No suspended'));
   socket.type('echo while-$((1+1))-locked\r');
   await settle();
+  const suspended = async () => (await admin.ok('GET', '/api/violations?outcome=suspend')).map((v: any) => v.suspended);
+  await until(async () => (await suspended())[0], 'suspension in the list');
   await admin.ok('POST', `/api/records/${id}/lock`, { locked: false });
+  assert.deepEqual(await suspended(), [false]);
   socket.type('\recho back-$((3+3))\r');
   await has('back-6');
 
@@ -208,6 +211,12 @@ test('command rules stop a line before it runs, and every command is logged', as
   const record = (await user.ok('GET', '/api/records')).find((r: any) => r.id === id);
   assert.equal(record.violations, 5);
   assert.equal((await admin.ok('GET', '/api/commands?outcome=stopped&q=expr'))[0].rule, 'No suspended');
+  const { client: approver } = await addPerson(server, admin, 'watcher', 'Approver');
+  const violations = await approver.ok('GET', '/api/violations');
+  assert.deepEqual(violations.map((v: any) => v.outcome), ['terminate', 'suspend', 'block', 'block', 'block']);
+  assert.deepEqual(await approver.ok('GET', '/api/violations/summary'), { block: 3, suspend: 1, terminate: 1, people: 1 });
+  const sheet = (await approver.call('GET', '/api/violations/export.csv?outcome=terminate')).body;
+  assert.ok(sheet.includes('"true && seq 3"') && !sheet.includes('expr'));
   const audited = (await admin.ok('GET', '/api/audit?group=command')).map((e: any) => e.action);
   for (const action of ['command.block', 'command.suspend', 'command.terminate']) assert.ok(audited.includes(action), action);
   const replay = await admin.ok('GET', `/api/records/${id}/replay`);

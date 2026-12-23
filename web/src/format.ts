@@ -82,6 +82,7 @@ const ACTIONS: Record<string, string> = {
   'command.suspend': 'Session suspended by a command rule',
   'command.terminate': 'Session ended by a command rule',
   'commands.exported': 'Exported the command log',
+  'violations.exported': 'Exported the violations',
   'matrix.exported': 'Exported the user matrix',
   'policy.added': 'Added a policy',
   'policy.changed': 'Changed a policy',

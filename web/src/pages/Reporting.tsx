@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api, useApi } from '../api.ts';
 import { actionLabel, duration, isBadAction, OUTCOME, plural, when } from '../format.ts';
+import { useLog } from '../log.tsx';
 import { Replay } from '../terminal.tsx';
 import { Chips, Dialog, Empty, Field, Figures, PageHead, Problem, useAction, useMe } from '../ui.tsx';
 
@@ -8,43 +9,6 @@ const GROUPS: [string, string][] = [['', 'Everything'], ['login', 'Sign-ins'], [
 
 const describe = (detail: Record<string, unknown>) =>
   Object.entries(detail).filter(([k, v]) => v !== '' && v !== null && !['request', 'session'].includes(k)).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(', ');
-
-/** Search words and dates, and the pages of a list that is read newest first. */
-function useLog(path: string, key: string, extra: Record<string, string>) {
-  const [q, setQ] = useState('');
-  const [query, setQuery] = useState('');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [older, setOlder] = useState<any[]>([]);
-  const action = useAction();
-  useEffect(() => {
-    const timer = setTimeout(() => setQuery(q.trim()), 250);
-    return () => clearTimeout(timer);
-  }, [q]);
-  const params = new URLSearchParams({ q: query, ...extra });
-  if (from) params.set('from', new Date(`${from}T00:00`).toISOString());
-  if (to) {
-    const end = new Date(`${to}T00:00`);
-    end.setDate(end.getDate() + 1);
-    params.set('to', end.toISOString());
-  }
-  const filter = params.toString();
-  const { data, error } = useApi<any[]>(`${path}?${filter}`);
-  useEffect(() => setOlder([]), [filter]);
-  const rows = [...(data ?? []), ...older];
-  const lastPage = older.length ? older.length % 100 !== 0 : (data?.length ?? 0) < 100;
-  return {
-    rows, filter, action, error: error || action.error, empty: !!data && !rows.length,
-    search: (placeholder: string) => <div className="search"><Field label="Contains"><input className="input" type="search" placeholder={placeholder} value={q} onChange={(e) => setQ(e.target.value)} /></Field></div>,
-    dates: (
-      <>
-        <Field label="From"><input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
-        <Field label="Until"><input className="input" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></Field>
-      </>
-    ),
-    more: !lastPage && <button className="btn" disabled={action.busy} onClick={() => action.run(async () => { const next = await api('GET', `${path}?${filter}&before=${rows.at(-1)[key]}`); setOlder([...older, ...next]); })}>Show older entries</button>,
-  };
-}
 
 function AuditLog() {
   const [group, setGroup] = useState('');
@@ -108,7 +72,7 @@ function CommandLog() {
                 <td className="nowrap">{when(c.at)}</td><td>{c.person}</td><td>{c.account} on {c.asset}<div className="muted tiny">{c.archetype}</div></td><td>{c.enclave ?? <span className="muted">None</span>}</td>
                 <td className="mono" style={{ maxWidth: 380 }}>{c.command}</td>
                 <td className={c.outcome === 'run' ? '' : 'bad'}>{OUTCOME[c.outcome]}{c.rule && <div className="tiny">{c.rule}</div>}</td>
-                <td className="actions">{me.can('records.view') && <button className="link" onClick={() => setOpen(c)}>Replay</button>}</td>
+                <td className="actions">{me.can('records.view') && c.ended && <button className="link" onClick={() => setOpen(c)}>Replay</button>}</td>
               </tr>
             ))}
           </tbody>
@@ -116,7 +80,7 @@ function CommandLog() {
         {empty && <Empty>No command matches this filter.</Empty>}
       </div>
       {more}
-      {open && <Dialog wide title={`${open.person}: ${open.account} on ${open.asset}`} onClose={() => setOpen(null)}><Replay sessionId={open.session_id} /></Dialog>}
+      {open && <Dialog wide title={`${open.person}: ${open.account} on ${open.asset}`} onClose={() => setOpen(null)}><Replay sessionId={open.session_id} from={open.offset_ms} /></Dialog>}
     </section>
   );
 }

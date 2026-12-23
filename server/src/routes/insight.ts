@@ -28,18 +28,18 @@ const AUDIT_WHERE = `
 
 const commandFilter = z.object({
   q: z.string().trim().max(100).default(''),
-  outcome: z.enum(['', 'run', 'stopped']).default(''),
+  outcome: z.enum(['', 'run', 'stopped', 'block', 'suspend', 'terminate']).default(''),
   from: z.iso.datetime({ offset: true }).optional(),
   to: z.iso.datetime({ offset: true }).optional(),
   before: z.coerce.number().int().positive().optional(),
 });
 
 const COMMANDS = `
-  SELECT x.id, x.at, u.display_name AS person, c.username AS account, a.name AS asset, e.name AS enclave, t.name AS archetype, x.command, x.outcome, x.rule, x.session_id
+  SELECT x.id, x.at, u.display_name AS person, c.username AS account, a.name AS asset, e.name AS enclave, t.name AS archetype, x.command, x.outcome, x.rule, x.session_id, x.offset_ms, s.ended_at IS NOT NULL AS ended
   FROM session_commands x JOIN sessions s ON s.id = x.session_id JOIN users u ON u.id = s.user_id JOIN credentials c ON c.id = s.credential_id
     JOIN assets a ON a.id = c.asset_id JOIN archetypes t ON t.id = a.archetype_id LEFT JOIN enclaves e ON e.id = a.enclave_id
   WHERE ($1 = '' OR strpos(lower(concat_ws(' ', u.display_name, c.username, a.name, e.name, t.name, x.command, x.rule)), lower($1)) > 0)
-    AND ($2 = '' OR (x.outcome = 'run') = ($2 = 'run'))
+    AND ($2 = '' OR x.outcome = $2 OR ($2 = 'stopped' AND x.outcome <> 'run'))
     AND ($3::timestamptz IS NULL OR x.at >= $3) AND ($4::timestamptz IS NULL OR x.at < $4) AND ($5::bigint IS NULL OR x.id < $5)
   ORDER BY x.id DESC`;
 
@@ -53,12 +53,13 @@ const MATRIX_ROW = `u.display_name AS person, u.username, r.name AS role, coales
   p.approvals_required AS approvals, ${OPEN_NOW} AS open_now, (SELECT max(s.started_at) FROM sessions s WHERE s.user_id = u.id AND s.credential_id = c.id) AS last_session`;
 
 const sheet = (columns: string[], rows: any[]) => [columns, ...rows.map((r) => columns.map((c) => r[c]))].map((line) => line.map(csvCell).join(',')).join('\r\n');
+const COMMAND_COLUMNS = ['at', 'person', 'account', 'asset', 'enclave', 'archetype', 'command', 'outcome', 'rule', 'session_id'];
 const EXPORT_ROWS = 100_000;
 
 export async function insightRoutes(app: FastifyInstance, ctx: Context): Promise<void> {
-  const { db, audit, health } = ctx;
+  const { db, audit, health, gateway } = ctx;
 
-  const download = async (user: User, reply: FastifyReply, name: 'audit' | 'commands' | 'matrix', columns: string[], rows: any[]) => {
+  const download = async (user: User, reply: FastifyReply, name: 'audit' | 'commands' | 'violations' | 'matrix', columns: string[], rows: any[]) => {
     await audit.log(user, `${name}.exported`, '', { rows: rows.length });
     reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', `attachment; filename="keyridian-${name}.csv"`).header('cache-control', 'no-store');
     return sheet(columns, rows);
@@ -115,8 +116,32 @@ export async function insightRoutes(app: FastifyInstance, ctx: Context): Promise
   app.get('/api/commands/export.csv', csv, async (req, reply) => {
     const f = parse(commandFilter, req.query);
     const rows = await db.rows(`${COMMANDS} LIMIT ${EXPORT_ROWS}`, [f.q, f.outcome, f.from, f.to, null]);
-    return download(req.user, reply, 'commands', ['at', 'person', 'account', 'asset', 'enclave', 'archetype', 'command', 'outcome', 'rule', 'session_id'], rows);
+    return download(req.user, reply, 'commands', COMMAND_COLUMNS, rows);
   });
+
+  // Violations: only what a command rule stopped. People who watch sessions see them too, not just those who read reports.
+
+  const violations = (query: unknown, limit: number, paged: boolean) => {
+    const f = parse(commandFilter.extend({ outcome: z.enum(['', 'block', 'suspend', 'terminate']).default('') }), query);
+    return db.rows(`${COMMANDS} LIMIT ${limit}`, [f.q, f.outcome || 'stopped', f.from, f.to, paged ? f.before : null]);
+  };
+
+  app.get('/api/violations', { config: { access: 'records.view' } }, async (req) => {
+    const rows = await violations(req.query, 100, true);
+    return rows.map((r) => ({ ...r, suspended: r.outcome === 'suspend' && gateway.state(r.session_id)?.lockedBy === r.rule }));
+  });
+
+  app.get('/api/violations/summary', { config: { access: 'records.view' } }, () =>
+    db.one(
+      `SELECT count(*) FILTER (WHERE x.outcome = 'block') AS block, count(*) FILTER (WHERE x.outcome = 'suspend') AS suspend,
+              count(*) FILTER (WHERE x.outcome = 'terminate') AS terminate, count(DISTINCT s.user_id) AS people
+       FROM session_commands x JOIN sessions s ON s.id = x.session_id WHERE x.outcome <> 'run' AND x.at > now() - interval '30 days'`,
+    ),
+  );
+
+  app.get('/api/violations/export.csv', { config: { ...csv.config, access: 'records.view' } }, async (req, reply) =>
+    download(req.user, reply, 'violations', COMMAND_COLUMNS, await violations(req.query, EXPORT_ROWS, false)),
+  );
 
   // User matrix: people down the side, enclaves or archetypes across the top.
 

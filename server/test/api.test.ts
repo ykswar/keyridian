@@ -24,7 +24,7 @@ test('setup needs the token and works once', async () => {
 });
 
 test('every route but the public ones refuses a caller without a login', async () => {
-  const paths = ['/api/requests', '/api/records', '/api/assets', '/api/credentials', '/api/policies', '/api/users', '/api/roles', '/api/health', '/api/audit', '/api/audit/export.csv', '/api/reports', '/api/settings', '/api/dashboard', '/api/search?q=a', '/api/enclaves', '/api/archetypes', '/api/command-rules', '/api/commands', '/api/commands/export.csv', '/api/matrix', '/api/matrix/export.csv'];
+  const paths = ['/api/requests', '/api/records', '/api/assets', '/api/credentials', '/api/policies', '/api/users', '/api/roles', '/api/health', '/api/audit', '/api/audit/export.csv', '/api/reports', '/api/settings', '/api/dashboard', '/api/search?q=a', '/api/enclaves', '/api/archetypes', '/api/command-rules', '/api/commands', '/api/commands/export.csv', '/api/matrix', '/api/matrix/export.csv', '/api/violations', '/api/violations/summary', '/api/violations/export.csv'];
   for (const path of paths) assert.equal((await server.client().call('GET', path)).status, 401, path);
 });
 
@@ -39,7 +39,7 @@ test('each role reaches only its own menus', async () => {
   const { client: user } = await addPerson(server, admin, 'plain', 'User');
   const { client: auditor } = await addPerson(server, admin, 'auditor', 'Auditor');
   const status = async (c: Client, method: string, path: string, body?: unknown) => (await c.call(method, path, body)).status;
-  for (const path of ['/api/assets', '/api/credentials', '/api/users', '/api/audit', '/api/settings', '/api/health', '/api/reports', '/api/enclaves', '/api/command-rules', '/api/commands', '/api/matrix']) assert.equal(await status(user, 'GET', path), 403, path);
+  for (const path of ['/api/assets', '/api/credentials', '/api/users', '/api/audit', '/api/settings', '/api/health', '/api/reports', '/api/enclaves', '/api/command-rules', '/api/commands', '/api/matrix', '/api/violations', '/api/violations/export.csv']) assert.equal(await status(user, 'GET', path), 403, path);
   assert.equal(await status(auditor, 'GET', '/api/audit'), 200);
   assert.equal(await status(auditor, 'POST', '/api/assets', {}), 403);
   assert.equal(await status(auditor, 'POST', '/api/policies', {}), 403);

@@ -137,12 +137,13 @@ export function CommandList({ sessionId, live, at, onPick }: { sessionId: string
   );
 }
 
-export function Replay({ sessionId }: { sessionId: string }) {
+/** Plays from the start, or from a few seconds before `from`. */
+export function Replay({ sessionId, from = 0 }: { sessionId: string; from?: number }) {
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal>(null);
   const [recording, setRecording] = useState<{ events: Event[]; complete: boolean } | null>(null);
   const [error, setError] = useState('');
-  const [at, setAt] = useState(0);
+  const [at, setAt] = useState(Math.max(0, from - 3000));
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
   const shown = useRef(0); // How many events are on the screen.

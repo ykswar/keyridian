@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api, useApi } from '../api.ts';
 import { minutes, plural, TYPE } from '../format.ts';
 import { Check, Chips, Confirm, Empty, Field, FormDialog, PageHead, Problem, useAction, useMe } from '../ui.tsx';
@@ -145,7 +146,8 @@ function CommandRules({ manage }: { manage: boolean }) {
 export function Policies() {
   const me = useMe();
   const manage = me.can('policies.manage');
-  const [tab, setTab] = useState<'access' | 'commands'>('access');
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState<'access' | 'commands'>(params.get('tab') === 'commands' ? 'commands' : 'access');
   const { data, error, reload } = useApi<any[]>('/policies');
   const [dialog, setDialog] = useState<{ kind: 'edit' | 'remove'; policy?: any } | null>(null);
   const close = () => setDialog(null);

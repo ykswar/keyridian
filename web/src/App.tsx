@@ -18,6 +18,7 @@ import { Requests } from './pages/Requests.tsx';
 import { Session } from './pages/Session.tsx';
 import { ChoosePassword, SetUpMfa, Setup, SignIn } from './pages/SignIn.tsx';
 import { Users } from './pages/Users.tsx';
+import { Violations } from './pages/Violations.tsx';
 import { currentMode, saveMode } from './theme.ts';
 import type { Me } from './ui.tsx';
 import { MeContext } from './ui.tsx';
@@ -39,6 +40,7 @@ const MENU: Item[] = [
   { path: '/assets', label: 'Assets', icon: 'assets', group: 'Inventory', page: Assets, needs: 'assets.view' },
   { path: '/credentials', label: 'Credentials', icon: 'credentials', group: 'Inventory', page: Credentials, needs: 'assets.view' },
   { path: '/policies', label: 'Policies', icon: 'policies', group: 'Control', page: Policies, needs: 'assets.view' },
+  { path: '/violations', label: 'Violations', icon: 'violations', group: 'Control', page: Violations, needs: 'records.view' },
   { path: '/users', label: 'Users & Roles', icon: 'users', group: 'Control', page: Users, needs: 'users.manage' },
   { path: '/healthcheck', label: 'Healthcheck', icon: 'health', group: 'System', page: Healthcheck, needs: 'health.view' },
   { path: '/reporting', label: 'Reporting', icon: 'reporting', group: 'System', page: Reporting, needs: 'reports.view' },
