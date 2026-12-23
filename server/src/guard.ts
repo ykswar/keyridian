@@ -18,6 +18,8 @@ const BACKGROUND = new Set([
   'svchost', 'taskhostw', 'textinputhost', 'winlogon', 'wmiprvse',
 ]);
 
+const BROWSERS = new Set(['chrome', 'firefox', 'msedge', 'msedgewebview2']);
+
 export type GuardState = 'waiting' | 'active' | 'missing';
 
 /** A program that started (p), a Control Panel page (s) or a window (w). */
@@ -114,6 +116,10 @@ export class GuardWatch {
     const program = o.program.toLowerCase();
     if (o.again && o.id[0] === 'w') return null;
     if (BACKGROUND.has(program)) return null;
+    // Browsers start a process for every tab.
+    if (BROWSERS.has(program) && (!o.command || / --type=/.test(o.command)) && o.id[0] === 'p') return null;
+    // Only a frame: the app inside it, or the program that opened it, is reported by itself.
+    if (o.id[0] === 'w' && (program === 'applicationframehost' || program === 'rundll32')) return null;
     if (o.id[0] === 'p') {
       if (this.#programs.size > 1000) this.#programs.clear();
       this.#programs.set(program, now);

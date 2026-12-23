@@ -68,7 +68,7 @@ It starts at every sign-in, and talks to Keyridian through the RDP connection it
 
 What it does not do:
 
-- It closes a window right after it opens, usually within a second. It does not prevent the opening.
+- It closes a window right after it opens, usually within one or two seconds. It does not prevent the opening.
 - A program that starts and ends within about half a second can be missed, and commands typed inside PowerShell or Command Prompt are not seen. Forbid those programs if that matters.
 - Someone with administrator rights on the server can tamper with it, and a renamed program has another name. A session where the guard stops answering is ended, once the guard was seen on that server.
 - For a hard limit, also use Windows itself: Group Policy ("Prohibit access to Control Panel and PC settings") or AppLocker.
