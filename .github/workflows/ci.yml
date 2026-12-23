@@ -105,5 +105,8 @@ jobs:
         run: deploy/install.sh localhost --demo
       - name: Set up, onboard the demo server, rotate a password
         run: deploy/smoke-test.sh
+      # Something on the runner itself sometimes holds port 443. This says what.
+      - if: failure()
+        run: sudo ss -tanp '( sport = :80 or sport = :443 )'
       - if: failure()
         run: docker compose --profile demo logs --tail 100
