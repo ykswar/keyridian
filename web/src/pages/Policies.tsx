@@ -47,6 +47,23 @@ function PolicyForm({ policy, onClose, onDone }: { policy?: any; onClose: () => 
 const ACTION: Record<string, string> = { block: 'Block the command', suspend: 'Suspend the session', terminate: 'End the session' };
 const RESTARTS = ['reboot', 'shutdown', 'poweroff', 'halt', 'init 0', 'init 6', 'telinit 0', 'telinit 6', 'systemctl reboot', 'systemctl poweroff', 'systemctl halt', 'Restart-Computer', 'Stop-Computer', 'reload', 'request restart system', 'request shutdown system'];
 
+const WINDOWS_SETS: [string, string[]][] = [
+  ['Control Panel', ['control', '*.cpl']],
+  ['Settings app', ['SystemSettings']],
+  ['Registry', ['regedit', 'regedt32', 'reg']],
+  ['Command Prompt and PowerShell', ['cmd', 'powershell', 'powershell_ise', 'pwsh', 'WindowsTerminal']],
+  ['Management consoles', ['mmc', 'ServerManager']],
+  ['Task Manager', ['taskmgr']],
+];
+const LINUX_SETS: [string, string[]][] = [
+  ['Restart and shutdown', RESTARTS],
+  ['Disks', ['mkfs*', 'fdisk', 'parted', 'wipefs', 'dd']],
+  ['User accounts', ['useradd', 'usermod', 'userdel', 'passwd', 'visudo']],
+  ['Services', ['systemctl stop', 'systemctl disable', 'service * stop']],
+];
+const PLATFORM: Record<string, string> = { any: 'Linux and Windows', linux: 'Linux', windows: 'Windows' };
+const KIND: Record<string, string> = { contains: 'Anywhere in the line', window: 'In a window title' };
+
 function PickMany({ legend, everything, items, chosen, onChange }: { legend: string; everything: string; items: any[]; chosen: string[]; onChange: (ids: string[]) => void }) {
   const [some, setSome] = useState(chosen.length > 0);
   return (
@@ -63,30 +80,44 @@ function RuleForm({ rule, onClose, onDone }: { rule?: any; onClose: () => void; 
   const enclaves = useApi<any[]>('/enclaves');
   const archetypes = useApi<any[]>('/archetypes');
   const [form, setForm] = useState({
-    name: rule?.name ?? '', kind: (rule?.kind ?? 'command') as 'command' | 'contains', patterns: (rule?.patterns.join('\n') ?? '') as string, action: rule?.action ?? 'suspend',
+    name: rule?.name ?? '', platform: (rule?.platform ?? 'linux') as string, kind: (rule?.kind ?? 'command') as 'command' | 'contains' | 'window', patterns: (rule?.patterns.join('\n') ?? '') as string, action: rule?.action ?? 'suspend',
     note: rule?.note ?? '', enabled: rule?.enabled ?? true, enclaveIds: (rule?.enclave_ids ?? []) as string[], archetypeIds: (rule?.archetype_ids ?? []) as string[],
   });
-  const [sample, setSample] = useState({ line: '', type: 'linux' });
+  const [sample, setSample] = useState({ line: '', type: rule?.platform === 'windows' ? 'windows' : 'linux' });
   const [verdict, setVerdict] = useState<boolean | null>(null);
   const attempt = useAction();
   const set = (change: Partial<typeof form>) => { setForm({ ...form, ...change }); setVerdict(null); };
+  const windows = form.platform === 'windows';
+  const choosePlatform = (platform: string) => {
+    set({ platform, kind: platform !== 'windows' && form.kind === 'window' ? 'command' : form.kind });
+    setSample({ line: '', type: platform === 'windows' ? 'windows' : 'linux' });
+  };
+  const sets = [...(windows ? [] : LINUX_SETS), ...(form.platform === 'linux' ? [] : WINDOWS_SETS)];
   const patterns = form.patterns.split('\n').map((p) => p.trim()).filter(Boolean);
   return (
     <FormDialog title={rule ? `Change ${rule.name}` : 'Add command rule'} submit="Save rule" onClose={onClose} onDone={onDone} onSubmit={() => api(rule ? 'PUT' : 'POST', rule ? `/command-rules/${rule.id}` : '/command-rules', { ...form, patterns })}>
-      <Field label="Name"><input className="input" required maxLength={60} placeholder="No restarts" value={form.name} onChange={(e) => set({ name: e.target.value })} /></Field>
-      <Field label="Look for">
-        <select className="input" value={form.kind} onChange={(e) => set({ kind: e.target.value as typeof form.kind })}>
-          <option value="command">A command, also behind sudo, pipes and bash -c</option>
-          <option value="contains">Text anywhere in the line</option>
+      <Field label="Name"><input className="input" required maxLength={60} placeholder={windows ? 'No Control Panel' : 'No restarts'} value={form.name} onChange={(e) => set({ name: e.target.value })} /></Field>
+      <Field label="For" hint={form.platform === 'linux' ? undefined : 'On Windows, rules work on servers where Windows Guard is installed. Get it under Assets.'}>
+        <select className="input" value={form.platform} onChange={(e) => choosePlatform(e.target.value)}>
+          <option value="linux">Linux (SSH)</option>
+          <option value="windows">Windows (RDP)</option>
+          <option value="any">Linux, Windows, databases and network devices</option>
         </select>
       </Field>
-      <Field label={form.kind === 'command' ? 'Commands, one per line' : 'Texts, one per line'} hint={form.kind === 'command' ? 'Words after the command have to appear too: "systemctl reboot" leaves "systemctl status" alone. * stands for any text, as in "mkfs*".' : 'Capital letters make no difference.'}>
+      <Field label="Look for">
+        <select className="input" value={form.kind} onChange={(e) => set({ kind: e.target.value as typeof form.kind })}>
+          <option value="command">{windows ? 'A program that opens' : 'A command, also behind sudo, pipes and bash -c'}</option>
+          <option value="contains">{windows ? 'Text anywhere in the command line of a program' : 'Text anywhere in the line'}</option>
+          {windows && <option value="window">Text in the title of a window</option>}
+        </select>
+      </Field>
+      <Field label={form.kind !== 'command' ? 'Texts, one per line' : windows ? 'Programs, one per line' : 'Commands, one per line'} hint={form.kind === 'window' ? 'Capital letters make no difference. Titles follow the language of Windows, and a document or web page can have the same title.' : form.kind === 'command' && windows ? 'The name without .exe, such as "regedit". Words after it have to appear too: "mmc *services.msc" leaves other consoles alone. * stands for any text. Commands typed inside PowerShell are not seen, so forbid PowerShell itself.' : form.kind === 'command' ? 'Words after the command have to appear too: "systemctl reboot" leaves "systemctl status" alone. * stands for any text, as in "mkfs*".' : 'Capital letters make no difference.'}>
         <textarea className="input mono" required rows={5} value={form.patterns} onChange={(e) => set({ patterns: e.target.value })} />
       </Field>
-      {form.kind === 'command' && <div><button type="button" className="btn sm" onClick={() => set({ patterns: [...new Set([...patterns, ...RESTARTS])].join('\n') })}>Add restart and shutdown commands</button></div>}
+      {form.kind === 'command' && <div className="row" role="group" aria-label="Add ready-made lines"><span className="small muted">Add:</span>{sets.map(([label, lines]) => <button key={label} type="button" className="btn sm" onClick={() => set({ patterns: [...new Set([...patterns, ...lines])].join('\n') })}>{label}</button>)}</div>}
       <Field label="What happens">
         <select className="input" value={form.action} onChange={(e) => set({ action: e.target.value })}>
-          <option value="block">Block: the command does not run, the session goes on</option>
+          <option value="block">{windows ? 'Block: close it, the session goes on' : 'Block: the command does not run, the session goes on'}</option>
           <option value="suspend">Suspend: also lock the input until someone else unlocks it</option>
           <option value="terminate">Terminate: end the session at once</option>
         </select>
@@ -99,7 +130,7 @@ function RuleForm({ rule, onClose, onDone }: { rule?: any; onClose: () => void; 
       <Check label="This rule is on" checked={form.enabled} onChange={(enabled) => set({ enabled })} />
       <h3>Try it</h3>
       <div className="row">
-        <input className="input mono" style={{ flex: '1 1 200px', width: 'auto' }} aria-label="Example line" placeholder="sudo reboot" value={sample.line} onChange={(e) => { setSample({ ...sample, line: e.target.value }); setVerdict(null); }} />
+        <input className="input mono" style={{ flex: '1 1 200px', width: 'auto' }} aria-label="Example line" placeholder={form.kind === 'window' ? 'Network Connections' : windows ? 'control.exe' : 'sudo reboot'} value={sample.line} onChange={(e) => { setSample({ ...sample, line: e.target.value }); setVerdict(null); }} />
         <select className="input" style={{ width: 'auto' }} aria-label="System" value={sample.type} onChange={(e) => { setSample({ ...sample, type: e.target.value }); setVerdict(null); }}>{Object.entries(TYPE).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
         <button type="button" className="btn" disabled={!sample.line || !patterns.length || attempt.busy} onClick={() => attempt.run(async () => setVerdict((await api('POST', '/command-rules/try', { kind: form.kind, patterns, ...sample })).matches))}>Try</button>
       </div>
@@ -117,16 +148,17 @@ function CommandRules({ manage }: { manage: boolean }) {
   return (
     <section className="card col">
       <div className="row between"><h2>Command rules</h2>{manage && <button className="btn primary" onClick={() => setDialog({ kind: 'edit' })}>Add command rule</button>}</div>
-      <p className="soft small">Keyridian checks every line in an SSH session before it runs. RDP sessions are recorded, but rules do not apply to them. A change applies at once, also to sessions that are open. Rules read what is typed, so a script, an alias or encoded text can still hide a command. For a hard limit, also restrict the account on the server itself.</p>
+      <p className="soft small">On Linux, Keyridian checks every line before it runs. On Windows, it closes a forbidden program or window right after it opens, on servers where Windows Guard is installed (see Assets). A change applies at once, also to sessions that are open. A script, an alias or a renamed program can still get past a rule, so for a hard limit also restrict the account on the server itself.</p>
       <Problem>{error}</Problem>
       <div className="scroll">
         <table className="log" style={{ minWidth: 820 }}>
-          {!!data?.length && <thead><tr><th>Rule</th><th>Looks for</th><th>What happens</th><th>Where</th><th>Stopped, last 30 days</th><th /></tr></thead>}
+          {!!data?.length && <thead><tr><th>Rule</th><th>For</th><th>Looks for</th><th>What happens</th><th>Where</th><th>Stopped, last 30 days</th><th /></tr></thead>}
           <tbody>
             {data?.map((r) => (
               <tr key={r.id}>
                 <td className="name">{r.name}{!r.enabled && <div className="warn tiny" style={{ fontWeight: 400 }}>Turned off</div>}</td>
-                <td style={{ maxWidth: 300 }}><span className="mono">{r.patterns.slice(0, 6).join(', ')}</span>{r.patterns.length > 6 && <span className="muted tiny"> and {r.patterns.length - 6} more</span>}{r.kind === 'contains' && <div className="muted tiny">Anywhere in the line</div>}</td>
+                <td>{PLATFORM[r.platform]}</td>
+                <td style={{ maxWidth: 300 }}><span className="mono">{r.patterns.slice(0, 6).join(', ')}</span>{r.patterns.length > 6 && <span className="muted tiny"> and {r.patterns.length - 6} more</span>}{KIND[r.kind] && <div className="muted tiny">{KIND[r.kind]}</div>}</td>
                 <td>{ACTION[r.action]}</td>
                 <td>{r.enclaves.join(', ') || 'Every enclave'}<div className="muted tiny">{r.archetypes.join(', ') || 'Every archetype'}</div></td>
                 <td>{r.hits}</td>

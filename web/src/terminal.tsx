@@ -116,15 +116,15 @@ export function WatchTerminal({ sessionId, onEnd }: { sessionId: string; onEnd?:
 
 type Event = [number, 'o' | 'r', string];
 
-/** What was typed in a session. With `onPick`, a click jumps to that moment. */
+/** What was typed in a session, or opened on a desktop. With `onPick`, a click jumps to that moment. */
 export function CommandList({ sessionId, live, at, onPick }: { sessionId: string; live?: boolean; at?: number; onPick?: (ms: number) => void }) {
   const { data, error } = useApi<any[]>(`/records/${sessionId}/commands`, live ? 3000 : 0);
   if (error) return <Problem>{error}</Problem>;
   if (!data) return null;
   const current = at === undefined ? -1 : data.findLastIndex((c) => c.offset_ms <= at);
   return (
-    <section className="col" style={{ gap: 8 }} aria-label="Commands">
-      <h3>{plural(data.length, 'command')}</h3>
+    <section className="col" style={{ gap: 8 }} aria-label="Commands and programs">
+      <h3>{plural(data.length, 'command or program', 'commands and programs')}</h3>
       {data.length > 0 && (
         <ol className="commands">
           {data.map((c, i) => {

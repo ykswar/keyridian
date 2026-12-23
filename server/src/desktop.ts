@@ -22,8 +22,11 @@ export class Framer {
     this.#limit = limit;
   }
 
-  push(text: string, each?: (elements: string[]) => void): string {
+  /** Returns the whole instructions. One for which `each` returns false is left out. */
+  push(text: string, each?: (elements: string[]) => unknown): string {
     this.#rest += text;
+    let whole = '';
+    let from = 0;
     let done = 0;
     for (;;) {
       const dot = this.#rest.indexOf('.', this.#at);
@@ -52,12 +55,16 @@ export class Framer {
       this.#elements.push(value);
       this.#at = end + 1;
       if (mark === ';') {
-        each?.(this.#elements);
+        const keep = each?.(this.#elements) !== false;
         this.#elements = [];
+        if (!keep) {
+          whole += this.#rest.slice(from, done);
+          from = this.#at;
+        }
         done = this.#at;
       }
     }
-    const whole = this.#rest.slice(0, done);
+    whole += this.#rest.slice(from, done);
     this.#rest = this.#rest.slice(done);
     this.#at -= done;
     return whole;
@@ -168,6 +175,8 @@ export interface Desktop {
   /** guacd's name for this connection. Watchers join with it. */
   id: string;
   write(text: string): void;
+  /** Sends a line to Windows Guard inside the session. */
+  tell(line: string): void;
   pause(): void;
   resume(): void;
   close(): void;
@@ -177,7 +186,15 @@ interface Handlers {
   /** Whole instructions only. */
   onData: (text: string) => void;
   onClose: (reason: string) => void;
+  /** A line from Windows Guard inside the session. */
+  onGuard?: (line: string) => void;
 }
+
+/** Name of the channel through the RDP connection that Windows Guard uses. RDP allows 7 characters. */
+const GUARD_CHANNEL = 'KRGUARD';
+/** Number of our stream to the guard. Browsers may not open streams, so none of them is in the way. */
+const TO_GUARD = '1';
+const MAX_GUARD_DATA = 16 * 1024;
 
 function talk(guacd: { host: string; port: number }, target: string, screen: Screen, values: (name: string) => string, handlers: Handlers): Promise<Desktop> {
   return new Promise((resolve, reject) => {
@@ -196,12 +213,20 @@ function talk(guacd: { host: string; port: number }, target: string, screen: Scr
       else if (id) reject(new Error(`${failure || 'The server did not open a desktop in time'}.`));
       else reject(new Error('The desktop gateway (guacd) does not answer.', { cause: error }));
     };
+    let fromGuard = '';
+    let told = false;
     const start = () => {
       open = true;
       clearTimeout(timer);
       resolve({
         id,
         write: (out) => void (socket.writable && socket.write(out)),
+        tell: (line) => {
+          if (!socket.writable) return;
+          if (!told) socket.write(instruction('pipe', TO_GUARD, 'application/octet-stream', GUARD_CHANNEL));
+          told = true;
+          socket.write(instruction('blob', TO_GUARD, Buffer.from(line).toString('base64')));
+        },
         pause: () => socket.pause(),
         resume: () => socket.resume(),
         close: () => {
@@ -216,7 +241,6 @@ function talk(guacd: { host: string; port: number }, target: string, screen: Scr
     socket.on('close', () => finish(last));
     socket.on('connect', () => socket.write(instruction('select', target)));
     socket.on('data', (chunk) => {
-      let handshake = 0;
       let text: string;
       try {
         text = framer.push(decoder.write(chunk), (elements) => {
@@ -226,10 +250,18 @@ function talk(guacd: { host: string; port: number }, target: string, screen: Scr
             socket.end();
           }
           if (id) {
-            if (!open && (elements[0] === 'size' || elements[0] === 'img')) start();
-            return;
+            const [opcode, stream, , name] = elements;
+            if (!open && (opcode === 'size' || opcode === 'img')) start();
+            // The guard talks to Keyridian only: neither browsers nor the recording get to see it.
+            if (opcode === 'pipe' && name === GUARD_CHANNEL) fromGuard = stream;
+            else if (opcode === 'ack' && stream === TO_GUARD) return false;
+            else if (!fromGuard || stream !== fromGuard || (opcode !== 'blob' && opcode !== 'end')) return;
+            else if (opcode === 'end') fromGuard = '';
+            else if (elements[2].length <= MAX_GUARD_DATA) {
+              for (const line of Buffer.from(elements[2], 'base64').toString().split('\n')) if (line) handlers.onGuard?.(line);
+            }
+            return false;
           }
-          handshake += instruction(...elements).length;
           if (elements[0] === 'args') {
             socket.write(
               instruction('size', screen.width, screen.height, 96) + instruction('audio') + instruction('video') +
@@ -242,11 +274,11 @@ function talk(guacd: { host: string; port: number }, target: string, screen: Scr
             clearTimeout(timer);
             timer = setTimeout(() => socket.destroy(), 30_000);
           }
+          return false;
         });
       } catch (error) {
         return void socket.destroy(error as Error);
       }
-      text = text.slice(handshake);
       if (text) handlers.onData(text);
     });
   });
@@ -276,6 +308,7 @@ export async function openDesktop(
     'disable-copy': 'true',
     'disable-paste': 'true',
     'enable-font-smoothing': 'true',
+    'static-channels': GUARD_CHANNEL,
   };
   return talk(guacd, 'rdp', screen, (name) => String(settings[name] ?? ''), handlers);
 }

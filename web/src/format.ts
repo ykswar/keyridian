@@ -68,6 +68,7 @@ const ACTIONS: Record<string, string> = {
   'asset.changed': 'Changed an asset',
   'asset.removed': 'Removed an asset',
   'asset.host_key_confirmed': 'Confirmed a host key or certificate',
+  'asset.guard_forgotten': 'Stopped expecting Windows Guard',
   'asset.host_key_changed': 'Host key or certificate changed',
   'enclave.added': 'Added an enclave',
   'enclave.changed': 'Changed an enclave',

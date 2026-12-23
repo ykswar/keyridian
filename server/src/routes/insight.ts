@@ -35,7 +35,7 @@ const commandFilter = z.object({
 });
 
 const COMMANDS = `
-  SELECT x.id, x.at, u.display_name AS person, c.username AS account, a.name AS asset, e.name AS enclave, t.name AS archetype, x.command, x.outcome, x.rule, x.session_id, x.offset_ms, s.ended_at IS NOT NULL AS ended
+  SELECT x.id, x.at, u.display_name AS person, c.username AS account, a.name AS asset, e.name AS enclave, t.name AS archetype, x.command, x.outcome, x.rule, x.session_id, x.offset_ms, s.ended_at IS NOT NULL AS ended, s.kind
   FROM session_commands x JOIN sessions s ON s.id = x.session_id JOIN users u ON u.id = s.user_id JOIN credentials c ON c.id = s.credential_id
     JOIN assets a ON a.id = c.asset_id JOIN archetypes t ON t.id = a.archetype_id LEFT JOIN enclaves e ON e.id = a.enclave_id
   WHERE ($1 = '' OR strpos(lower(concat_ws(' ', u.display_name, c.username, a.name, e.name, t.name, x.command, x.rule)), lower($1)) > 0)

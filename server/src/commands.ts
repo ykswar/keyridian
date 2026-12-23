@@ -8,7 +8,9 @@ export type AssetType = 'linux' | 'windows' | 'database' | 'network';
 export interface CommandRule {
   id: string;
   name: string;
-  kind: 'command' | 'contains';
+  /** 'window' looks at window titles on a Windows desktop, the others at commands. */
+  kind: 'command' | 'contains' | 'window';
+  platform: 'any' | 'linux' | 'windows';
   patterns: string[];
   action: RuleAction;
   note: string;
@@ -164,9 +166,13 @@ function matchesCommand(pattern: string[], words: string[], type: AssetType): bo
 
 export function ruleMatches(rule: Pick<CommandRule, 'kind' | 'patterns'>, line: string, type: AssetType): boolean {
   if (rule.kind === 'contains') return rule.patterns.some((p) => line.toLowerCase().includes(p.toLowerCase()));
+  if (rule.kind === 'window') return false;
   const commands = commandsIn(line, type);
   return rule.patterns.some((p) => commands.some((words) => matchesCommand(p.trim().split(/\s+/), words, type)));
 }
+
+export const titleMatches = (rule: Pick<CommandRule, 'kind' | 'patterns'>, title: string): boolean =>
+  rule.kind === 'window' && rule.patterns.some((p) => glob(`*${p.toLowerCase()}*`, title.toLowerCase()));
 
 const STRENGTH: Record<RuleAction, number> = { block: 0, suspend: 1, terminate: 2 };
 
@@ -183,14 +189,15 @@ export class CommandRules {
     this.#rules = await this.#db.rows<CommandRule>('SELECT * FROM command_rules WHERE enabled');
   }
 
-  /** The strictest rule that any of the readings of a line breaks. */
-  find(lines: string[], scope: Scope): CommandRule | null {
+  /** The strictest rule that any of the readings of a line breaks, or the title of a window. */
+  find(lines: string[], scope: Scope, title = ''): CommandRule | null {
     let strictest: CommandRule | null = null;
     for (const rule of this.#rules) {
+      if (rule.platform !== 'any' && rule.platform !== scope.type) continue;
       if (rule.enclave_ids.length && !(scope.enclaveId && rule.enclave_ids.includes(scope.enclaveId))) continue;
       if (rule.archetype_ids.length && !rule.archetype_ids.includes(scope.archetypeId)) continue;
       if (strictest && STRENGTH[rule.action] <= STRENGTH[strictest.action]) continue;
-      if (lines.some((line) => ruleMatches(rule, line, scope.type))) strictest = rule;
+      if ((title && titleMatches(rule, title)) || lines.some((line) => ruleMatches(rule, line, scope.type))) strictest = rule;
     }
     return strictest;
   }

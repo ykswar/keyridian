@@ -5,6 +5,8 @@ import type { Client } from 'ssh2';
 import type { Actor, Audit } from './audit.ts';
 import { CommandReader, HIDDEN, RUNS_LINE } from './commands.ts';
 import type { CommandRule, CommandRules, Scope } from './commands.ts';
+import { describe, GuardWatch, readGuard, readingsOf } from './guard.ts';
+import type { GuardState, Opened } from './guard.ts';
 import type { Config } from './config.ts';
 import type { Vault } from './crypto.ts';
 import type { Db, Queryable } from './db.ts';
@@ -19,6 +21,7 @@ import { connect, shell } from './ssh.ts';
 const BACKLOG_CHARS = 200_000;
 const HIGH_WATER = 1024 * 1024;
 const MAX_WAITING_INPUT = 1024 * 1024;
+const CLOSE_FIRST_MS = 1000;
 
 export const recordingKeyContext = (sessionId: string) => `recording-key:${sessionId}`;
 
@@ -51,6 +54,8 @@ interface Live {
   scope: Scope;
   /** Null for a desktop, where nobody types command lines that Keyridian could read. */
   reader: CommandReader | null;
+  /** What Windows Guard reports from inside a Windows desktop. Null for a terminal. */
+  guard: { watch: GuardWatch; tell: (line: string) => void } | null;
   /** Input is handled one message at a time, because a line is checked before it runs. */
   input: Promise<void>;
   waitingInput: number;
@@ -98,14 +103,14 @@ export class Gateway {
     this.#guacd = deps.guacd;
   }
 
-  state(id: string): { locked: boolean; lockedBy: string; expiresAt: Date } | null {
+  state(id: string): { locked: boolean; lockedBy: string; expiresAt: Date; guard: GuardState | null } | null {
     const live = this.#live.get(id);
-    return live && !live.ending ? { locked: live.locked, lockedBy: live.lockedBy, expiresAt: live.expiresAt } : null;
+    return live && !live.ending ? { locked: live.locked, lockedBy: live.lockedBy, expiresAt: live.expiresAt, guard: live.guard?.watch.state() ?? null } : null;
   }
 
   async #grant(requestId: string, userId: string) {
     const grant = await this.#db.one(
-      `SELECT r.id, r.expires_at, r.credential_id, c.username, c.kind, c.secret, a.name AS asset_name, a.address, a.port, a.protocol, a.host_key, a.type, a.enclave_id, a.archetype_id
+      `SELECT r.id, r.expires_at, r.credential_id, c.username, c.kind, c.secret, a.name AS asset_name, a.address, a.port, a.protocol, a.host_key, a.type, a.enclave_id, a.archetype_id, a.id AS asset_id, a.guard_seen_at
        FROM requests r JOIN credentials c ON c.id = r.credential_id JOIN assets a ON a.id = c.asset_id
        WHERE r.id = $1 AND r.requester_id = $2 AND r.mode = 'session' AND r.status = 'approved' AND r.expires_at > now()`,
       [requestId, userId],
@@ -126,8 +131,10 @@ export class Gateway {
     let link: Link | undefined;
     // What the server sends, or that it left, before the session is ready to take it.
     const early: string[] = [];
+    const earlyGuard: string[] = [];
     let gone = '';
     let onOutput = (text: string): void => void early.push(text);
+    let onGuard = (line: string): void => void earlyGuard.push(line);
     let onGone = (reason: string): void => void (gone = reason);
     let recorder: Recorder | undefined;
     let id: string | undefined;
@@ -137,7 +144,7 @@ export class Gateway {
       const secret = this.#vault.decrypt(grant.secret, secretContext(grant.credential_id)).toString();
       let desktop: Desktop | null = null;
       if (grant.protocol === 'rdp') {
-        desktop = await openDesktop(guacd!, grant, { username: grant.username, secret }, size, { onData: (text) => onOutput(text), onClose: (reason) => onGone(reason) });
+        desktop = await openDesktop(guacd!, grant, { username: grant.username, secret }, size, { onData: (text) => onOutput(text), onClose: (reason) => onGone(reason), onGuard: (line) => onGuard(line) });
         link = { ...desktop, resize: () => {} };
       } else {
         const ssh = await connect(grant, { username: grant.username, kind: grant.kind, secret });
@@ -184,6 +191,7 @@ export class Gateway {
         lockedBy: '',
         scope: { type: grant.type, enclaveId: grant.enclave_id, archetypeId: grant.archetype_id },
         reader: desktop ? null : new CommandReader(size.cols, size.rows),
+        guard: desktop && grant.type === 'windows' ? { watch: new GuardWatch(!!grant.guard_seen_at), tell: desktop.tell } : null,
         input: Promise.resolve(),
         waitingInput: 0,
         backlog: '',
@@ -193,7 +201,9 @@ export class Gateway {
       this.#live.set(id, live);
       onOutput = this.#wire(live);
       onGone = (reason) => void this.end(live.id, reason);
+      onGuard = (line) => this.#hear(live, grant.asset_id, line);
       for (const text of early.splice(0)) onOutput(text);
+      for (const line of earlyGuard.splice(0)) onGuard(line);
       if (gone) onGone(gone);
     } catch (error) {
       link?.close();
@@ -286,11 +296,61 @@ export class Gateway {
     // Cut the session first, and log after: a slow database must not keep it open.
     const ended = rule.action === 'terminate' ? this.end(live.id, `Ended by the command rule "${rule.name}"`) : undefined;
     if (rule.action === 'suspend') this.#sayLocked(live);
-    await this.#db.tx(async (client) => {
+    await this.#logStopped(live, rule, command);
+    await ended;
+  }
+
+  #logStopped(live: Live, rule: CommandRule, command: string): Promise<void> {
+    return this.#db.tx(async (client) => {
       await this.#logCommand(client, live, command, rule.action, rule.name);
       await this.#audit.logIn(client, live.actor, `command.${rule.action}`, live.label, { session: live.id, command: command.slice(0, 500), rule: rule.name });
     });
-    await ended;
+  }
+
+  /** Takes a line from Windows Guard. */
+  #hear(live: Live, assetId: string, line: string): void {
+    const message = live.guard && !live.ending ? readGuard(line) : null;
+    if (!message) return;
+    const { watch } = live.guard!;
+    watch.heard();
+    let work: Promise<unknown> | undefined;
+    if (message.t === 'hello') work = this.#db.pool.query('UPDATE assets SET guard_seen_at = now() WHERE id = $1', [assetId]);
+    else if (message.t === 'open') work = this.#opened(live, message);
+    else if (message.t === 'stuck') {
+      const rule = watch.couldNotClose(message.id);
+      // Whatever a rule forbids is still open, so nobody gets to use it.
+      if (rule && !live.locked) work = this.#stopDesktop(live, { ...rule, action: 'suspend' }, '(could not be closed)');
+    }
+    work?.catch((error) => {
+      this.#log.error({ err: error, session: live.id }, 'a report from Windows Guard could not be handled');
+      return this.end(live.id, 'What was opened could not be logged, so the session was stopped');
+    });
+  }
+
+  /** Something opened on a Windows desktop. It is there already, so a rule closes it again. */
+  async #opened(live: Live, opened: Opened): Promise<void> {
+    const { watch, tell } = live.guard!;
+    const rule = this.#rules.find(readingsOf(opened), live.scope, opened.title);
+    if (!rule) {
+      const entry = watch.entry(opened);
+      if (entry) await this.#logCommand(this.#db.pool, live, entry, 'run', '');
+      return;
+    }
+    tell(JSON.stringify({ t: 'close', id: opened.id }));
+    watch.closing(opened.id, rule);
+    if (watch.isNews(rule)) await this.#stopDesktop(live, rule, describe(opened));
+  }
+
+  async #stopDesktop(live: Live, rule: CommandRule, what: string): Promise<void> {
+    if (rule.action !== 'block') {
+      live.locked = true;
+      live.lockedBy = rule.name;
+      this.#sayLocked(live);
+    }
+    send(live.owner, { t: 'rule', action: rule.action, rule: rule.name, note: rule.note, what });
+    // The guard needs a moment to close it. Otherwise it is still open at the next sign-in.
+    if (rule.action === 'terminate') setTimeout(() => void this.end(live.id, `Ended by the command rule "${rule.name}"`), CLOSE_FIRST_MS).unref();
+    await this.#logStopped(live, rule, what);
   }
 
   #sayLocked(live: Live): void {
@@ -477,6 +537,7 @@ export class Gateway {
       if (l.expiresAt.getTime() <= now) void this.end(l.id, 'Access time ran out');
       else if (!valid.has(l.requestId)) void this.end(l.id, 'Access was revoked');
       else if (!logins.has(l.loginHash)) void this.end(l.id, 'The console login ended');
+      else if (l.guard?.watch.lost(now)) void this.end(l.id, 'Windows Guard does not answer from this server');
       else if (now - l.lastInput > idleMs) void this.end(l.id, 'No activity');
     }
   }

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import ssh2 from 'ssh2';
 import { z } from 'zod';
@@ -138,6 +139,23 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
       await mayRedirect(client, req.user, id);
       await client.query('UPDATE assets SET host_key = seen_host_key WHERE id = $1', [id]);
       await audit.logIn(client, req.user, 'asset.host_key_confirmed', row.name, { fingerprint: body.fingerprint });
+    });
+    return { ok: true };
+  });
+
+  /** The script for Windows servers. It holds nothing secret. */
+  app.get('/api/windows-guard', { config: { access: 'assets.manage' } }, async (_req, reply) => {
+    reply.header('content-type', 'application/octet-stream').header('content-disposition', 'attachment; filename="keyridian-guard.ps1"');
+    return readFile(new URL('../../guard/keyridian-guard.ps1', import.meta.url));
+  });
+
+  /** Once the guard was there, sessions without it end. This is for when it was removed on purpose. */
+  app.post('/api/assets/:id/forget-guard', { config: { access: 'assets.manage' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    await db.tx(async (client) => {
+      const row = (await client.query('UPDATE assets SET guard_seen_at = NULL WHERE id = $1 RETURNING name', [id])).rows[0];
+      if (!row) throw notFound('Asset');
+      await audit.logIn(client, req.user, 'asset.guard_forgotten', row.name);
     });
     return { ok: true };
   });

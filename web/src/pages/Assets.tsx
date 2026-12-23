@@ -75,6 +75,27 @@ function HostKey({ asset, onClose, onDone }: { asset: any; onClose: () => void; 
   );
 }
 
+function Guard({ asset, manage, onClose, onDone }: { asset: any; manage: boolean; onClose: () => void; onDone: () => void }) {
+  const { busy, error, run } = useAction();
+  return (
+    <Dialog title={`Windows Guard on ${asset.name}`} onClose={onClose}>
+      <p className="soft">RDP only shows Keyridian a picture. Windows Guard is a small script on the server that reports which programs and windows open, and closes the ones a command rule forbids. It talks through the RDP connection itself, so no port has to open.</p>
+      <div className={`notice ${asset.guard_seen_at ? '' : 'warn'}`}>{asset.guard_seen_at ? `It last started in a session ${when(asset.guard_seen_at)}. A session where it stops answering is ended.` : 'It was never seen in a session on this server, so command rules do not work here yet. Sessions are still recorded.'}</div>
+      {manage && <>
+        <h3>Install</h3>
+        <ol className="soft" style={{ margin: 0, paddingLeft: 20 }}>
+          <li><a href="/api/windows-guard" download>Download keyridian-guard.ps1</a> and copy it to the server.</li>
+          <li>Open PowerShell as administrator in that folder, and run:<br /><code className="mono">powershell -ExecutionPolicy Bypass -File .\keyridian-guard.ps1 -Install</code></li>
+          <li>Sign out of open sessions on the server. The next session through Keyridian shows up here.</li>
+        </ol>
+      </>}
+      <p className="soft small">Someone with administrator rights on the server can tamper with it. To shut Control Panel completely, also turn on the Group Policy "Prohibit access to Control Panel and PC settings".</p>
+      {manage && asset.guard_seen_at && <div className="row"><button className="btn sm" disabled={busy} onClick={async () => { if (await run(() => api('POST', `/assets/${asset.id}/forget-guard`))) onDone(); }}>I removed it, stop expecting it</button></div>}
+      <Problem>{error}</Problem>
+    </Dialog>
+  );
+}
+
 function EnclaveForm({ item, onClose, onDone }: { item?: any; onClose: () => void; onDone: () => void }) {
   const [form, setForm] = useState({ name: item?.name ?? '', description: item?.description ?? '' });
   return (
@@ -156,7 +177,7 @@ export function Assets() {
   const [q, setQ] = useState(params.get('q') ?? '');
   const [enclave, setEnclave] = useState('');
   const [archetype, setArchetype] = useState('');
-  const [dialog, setDialog] = useState<{ kind: 'add' | 'edit' | 'key' | 'remove'; asset?: any } | null>(null);
+  const [dialog, setDialog] = useState<{ kind: 'add' | 'edit' | 'key' | 'guard' | 'remove'; asset?: any } | null>(null);
   const action = useAction();
   const all = data ?? [];
   const shown = all.filter((a) => (!enclave || (a.enclave_id ?? 'none') === enclave) && (!archetype || a.archetype_id === archetype) && `${a.name} ${a.address}`.toLowerCase().includes(q.trim().toLowerCase()));
@@ -209,6 +230,7 @@ export function Assets() {
                       )}
                     </td>
                     <td className="actions">
+                      {a.type === 'windows' && a.protocol === 'rdp' && <button className={`link ${a.guard_seen_at ? '' : 'warn'}`} onClick={() => setDialog({ kind: 'guard', asset: a })}>{a.guard_seen_at ? 'Guard' : 'Install Guard'}</button>}
                       {manage && <>
                         <button className="link" disabled={action.busy} onClick={() => action.run(async () => { await api('POST', `/assets/${a.id}/check`); await reload(); })}>Check</button>
                         <button className="link" onClick={() => setDialog({ kind: 'edit', asset: a })}>Change</button>
@@ -225,6 +247,7 @@ export function Assets() {
       </div>}
       {(dialog?.kind === 'add' || dialog?.kind === 'edit') && <AssetForm asset={dialog.asset} enclaves={enclaves.data ?? []} archetypes={archetypes.data ?? []} onClose={close} onDone={refresh} />}
       {dialog?.kind === 'key' && <HostKey asset={dialog.asset} onClose={close} onDone={done} />}
+      {dialog?.kind === 'guard' && <Guard asset={dialog.asset} manage={manage} onClose={close} onDone={done} />}
       {dialog?.kind === 'remove' && <Confirm title={`Remove ${dialog.asset.name}`} text="Keyridian forgets this asset. Nothing changes on the server itself." action="Remove asset" onClose={close} onDone={done} onConfirm={() => api('DELETE', `/assets/${dialog.asset.id}`)} />}
     </>
   );

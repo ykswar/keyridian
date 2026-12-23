@@ -12,10 +12,10 @@ interface Session {
 }
 
 export function Watch({ session, commands, onEnd }: { session: Session; commands?: boolean; onEnd?: () => void }) {
-  if (session.kind === 'desktop') return <Suspense><WatchDesktop sessionId={session.id} onEnd={onEnd} /></Suspense>;
+  if (session.kind === 'desktop') return <Suspense><WatchDesktop sessionId={session.id} onEnd={onEnd} />{commands && <CommandList sessionId={session.id} live />}</Suspense>;
   return <><WatchTerminal sessionId={session.id} onEnd={onEnd} />{commands && <CommandList sessionId={session.id} live />}</>;
 }
 
-export function ReplayView({ session }: { session: Session }) {
-  return session.kind === 'desktop' ? <Suspense><ReplayDesktop sessionId={session.id} /></Suspense> : <Replay sessionId={session.id} />;
+export function ReplayView({ session, from }: { session: Session; from?: number }) {
+  return session.kind === 'desktop' ? <Suspense><ReplayDesktop sessionId={session.id} from={from} /></Suspense> : <Replay sessionId={session.id} from={from} />;
 }

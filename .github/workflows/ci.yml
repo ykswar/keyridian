@@ -39,6 +39,55 @@ jobs:
         run: docker logs guacd
       - run: npm audit --omit=dev --audit-level=high
 
+  # Windows runners cannot run Linux containers, so the guacd image goes there as a plain file system.
+  guacd-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: docker export "$(docker create guacamole/guacd:1.6.0)" | gzip >guacd.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guacd
+          path: guacd.tar.gz
+          retention-days: 1
+
+  windows:
+    needs: guacd-files
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/download-artifact@v4
+        with:
+          name: guacd
+          path: ${{ runner.temp }}
+      - run: npm ci --workspace server
+      - name: Prepare PostgreSQL, guacd, a test account and Windows Guard
+        shell: powershell
+        run: server/test/windows-target.ps1 -Guacd "$env:RUNNER_TEMP\guacd.tar.gz"
+      - name: Work on the Windows desktop through Keyridian
+        run: node --test server/test/windows.test.ts
+        env:
+          TEST_GUACD: '4822'
+          TEST_RECORDING: ${{ runner.temp }}\recording
+      - if: always()
+        shell: powershell
+        run: Get-Content "$env:RUNNER_TEMP\guacd*.log" -Tail 60
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recording-${{ matrix.os }}
+          path: ${{ runner.temp }}\recording
+          retention-days: 3
+
   deploy:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

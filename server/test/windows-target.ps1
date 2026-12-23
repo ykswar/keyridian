@@ -1,0 +1,40 @@
+# Turns a throwaway Windows Server into a test target for windows.test.ts: PostgreSQL,
+# guacd (as a WSL 1 system), RDP with NLA, an account without administrator rights and
+# Windows Guard. Only for a disposable machine such as a CI runner.
+param([Parameter(Mandatory)][string]$Guacd)
+$ErrorActionPreference = 'Stop'
+
+$service = Get-Service 'postgresql*' | Select-Object -First 1
+Set-Service $service.Name -StartupType Manual
+Start-Service $service.Name
+$env:PGPASSWORD = 'root'
+& "$env:PGBIN\psql.exe" -U postgres -h 127.0.0.1 -c 'SELECT version()'
+if ($LASTEXITCODE) { throw 'PostgreSQL does not answer.' }
+
+# A new password every time, because a CI log is public.
+$password = 'Kr1-' + [guid]::NewGuid().ToString('N')
+Write-Host "::add-mask::$password"
+"TEST_WINDOWS_PASSWORD=$password" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+'TEST_DATABASE_URL=postgres://postgres:root@127.0.0.1:5432/postgres' | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+New-LocalUser krwin -Password (ConvertTo-SecureString $password -AsPlainText -Force) -PasswordNeverExpires | Out-Null
+Add-LocalGroupMember -SID 'S-1-5-32-545' -Member krwin -ErrorAction SilentlyContinue
+Add-LocalGroupMember -SID 'S-1-5-32-555' -Member krwin
+
+Set-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
+Set-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' UserAuthentication 1
+Start-Service TermService
+
+& powershell -ExecutionPolicy Bypass -File "$PSScriptRoot\..\guard\keyridian-guard.ps1" -Install
+if ($LASTEXITCODE) { throw 'Windows Guard was not installed.' }
+
+$folder = "$env:RUNNER_TEMP\guacd"
+wsl --import guacd $folder $Guacd --version 1
+if ($LASTEXITCODE) { throw 'WSL did not take the guacd files.' }
+Start-Process wsl -ArgumentList '-d', 'guacd', '-u', 'root', '--', 'env', 'LD_LIBRARY_PATH=/opt/guacamole/lib', 'LC_ALL=C.UTF-8', 'HOME=/tmp', '/opt/guacamole/sbin/guacd', '-b', '127.0.0.1', '-L', 'debug', '-f' -WindowStyle Hidden -RedirectStandardOutput "$env:RUNNER_TEMP\guacd-out.log" -RedirectStandardError "$env:RUNNER_TEMP\guacd-err.log"
+
+foreach ($port in 3389, 4822) {
+  for ($i = 0; $i -lt 60; $i++) {
+    try { (New-Object Net.Sockets.TcpClient('127.0.0.1', $port)).Close(); break } catch { Start-Sleep 1 }
+  }
+  if ($i -eq 60) { throw "Nothing answers on port $port." }
+}

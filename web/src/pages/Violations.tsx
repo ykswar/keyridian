@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, useApi } from '../api.ts';
 import { OUTCOME, when } from '../format.ts';
 import { useLog } from '../log.tsx';
-import { Replay } from '../terminal.tsx';
+import { ReplayView } from '../session-view.tsx';
 import { Chips, Dialog, Empty, Figures, PageHead, Problem, useMe } from '../ui.tsx';
 
 /** Only the commands that a command rule stopped. */
@@ -29,7 +29,7 @@ export function Violations() {
         ]} />
         <Problem>{error}</Problem>
         <section className="card col">
-          <p className="soft small">Commands that broke a command rule. None of them ran.{me.can('assets.view') && <> The rules are in <Link to="/policies?tab=commands">Policies</Link>.</>}</p>
+          <p className="soft small">Commands on Linux that a rule stopped before they ran, and programs or windows on Windows that a rule closed right after they opened.{me.can('assets.view') && <> The rules are in <Link to="/policies?tab=commands">Policies</Link>.</>}</p>
           <div className="row" style={{ alignItems: 'flex-end' }}>
             {search('Command, person, server, rule')}
             {dates}
@@ -37,7 +37,7 @@ export function Violations() {
           </div>
           <div className="scroll">
             <table className="log" style={{ minWidth: 980 }}>
-              {rows.length > 0 && <thead><tr><th>Time</th><th>Who</th><th>Access</th><th>Enclave</th><th>Command</th><th>Rule</th><th>What happened</th><th /></tr></thead>}
+              {rows.length > 0 && <thead><tr><th>Time</th><th>Who</th><th>Access</th><th>Enclave</th><th>Command or program</th><th>Rule</th><th>What happened</th><th /></tr></thead>}
               <tbody>
                 {rows.map((v) => (
                   <tr key={v.id}>
@@ -57,7 +57,7 @@ export function Violations() {
           {more}
         </section>
       </div>
-      {open && <Dialog wide title={`${open.person}: ${open.account} on ${open.asset}`} onClose={() => setOpen(null)}><Replay sessionId={open.session_id} from={open.offset_ms} /></Dialog>}
+      {open && <Dialog wide title={`${open.person}: ${open.account} on ${open.asset}`} onClose={() => setOpen(null)}><ReplayView session={{ id: open.session_id, kind: open.kind }} from={open.offset_ms} /></Dialog>}
     </>
   );
 }

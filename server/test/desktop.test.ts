@@ -1,9 +1,9 @@
 // Pure parts always run. The rest needs guacd and the RDP server of rdp-target.sh, and runs when TEST_GUACD is set.
 import assert from 'node:assert/strict';
-import { existsSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { filterInput, Framer, instruction } from '../src/desktop.ts';
-import { addPerson, startServer, until } from './helpers.ts';
+import { addPerson, startServer, stayAlive, until } from './helpers.ts';
 import type { Client, Socket } from './helpers.ts';
 
 test('a stream is cut into whole instructions wherever it is split', () => {
@@ -36,6 +36,8 @@ test('a browser can move the mouse and type, and nothing else', () => {
 
 const skip = !process.env.TEST_GUACD && 'TEST_GUACD is not set';
 const MARK = '/tmp/keyridian-rdp-mark';
+const SAY = '/tmp/keyridian-guard-say';
+const HEARD = '/tmp/keyridian-guard-heard';
 let server: Awaited<ReturnType<typeof startServer>>;
 let admin: Client;
 let user: Client;
@@ -49,16 +51,6 @@ async function open(credentialId: string): Promise<Socket> {
   await admin.ok('POST', `/api/requests/${id}/decision`, { decision: 'approve' });
   return user.socket(`/api/terminal?request=${id}&width=1024&height=768`);
 }
-/** Answers as the browser does, because guacd drops people who stay silent. */
-const stayAlive = (socket: Socket) => {
-  const framer = new Framer();
-  let at = 0;
-  const timer = setInterval(() => {
-    framer.push(socket.output.slice(at), (e) => e[0] === 'sync' && socket.type(instruction('sync', e[1])));
-    at = socket.output.length;
-  }, 50);
-  socket.ws.on('close', () => clearInterval(timer));
-};
 const typeLine = async (socket: Socket, line: string) => {
   for (const key of [...line].map((c) => c.charCodeAt(0)).concat(0xff0d)) {
     socket.type(instruction('key', key, 1) + instruction('key', key, 0));
@@ -126,6 +118,69 @@ test('a desktop session works, is watched, locked, recorded and replayed', { ski
   assert.ok(!replay.body.includes('Desk-start-1'));
   assert.equal((await user.call('GET', `/api/records/${id}/replay`)).status, 409);
   assert.equal((await admin.ok('GET', '/api/audit?group=session')).filter((e: any) => e.action === 'session.replayed').length, 1);
+});
+
+test('Windows Guard reports what opens, and rules close it, suspend or end the session', { skip }, async () => {
+  const rule = (name: string, action: string, more: object) => admin.ok('POST', '/api/command-rules', { name, action, kind: 'command', platform: 'windows', ...more });
+  await rule('No Control Panel', 'block', { patterns: ['control'], note: 'Ask first.' });
+  await rule('No registry', 'suspend', { patterns: ['regedit'] });
+  await rule('No network', 'terminate', { kind: 'window', patterns: ['network connections'] });
+  await rule('Linux only', 'terminate', { platform: 'linux', patterns: ['notepad'] });
+  rmSync(SAY, { force: true });
+  rmSync(HEARD, { force: true });
+  const say = (message: object) => appendFileSync(SAY, `${JSON.stringify(message)}\n`);
+  const heard = () => (existsSync(HEARD) ? readFileSync(HEARD, 'utf8') : '');
+
+  const socket = await open(account);
+  stayAlive(socket);
+  await until(() => socket.ready || socket.ended, 'desktop');
+  const { id } = socket.ready!;
+  const record = async () => (await admin.ok('GET', '/api/records')).find((r: any) => r.id === id);
+  assert.equal((await record()).live.guard, 'waiting');
+  await until(() => socket.output.length > 5000, 'picture', 20000);
+  await new Promise((r) => setTimeout(r, 2500));
+  await typeLine(socket, 'clear; python3 /usr/local/lib/keyridian-fake-guard.py');
+  await until(async () => (await record()).live.guard === 'active', 'guard', 10000);
+  assert.ok((await admin.ok('GET', '/api/assets'))[0].guard_seen_at);
+
+  const watcher = admin.socket(`/api/records/${id}/watch`);
+  stayAlive(watcher);
+  await until(() => watcher.output.includes('4.sync'), 'picture for the watcher');
+
+  say({ t: 'open', id: 'p10', program: 'notepad', command: '"C:\\Windows\\notepad.exe" plan.txt', title: '', again: false });
+  say({ t: 'open', id: 'p11', program: 'control', command: '"C:\\Windows\\System32\\control.exe"', title: '', again: false });
+  say({ t: 'open', id: 's12', program: 'control', command: 'control', title: 'Configuratiescherm', again: false });
+  await until(() => heard().includes('"p11"') && heard().includes('"s12"'), 'orders to close');
+  assert.ok(!heard().includes('p10'));
+  assert.deepEqual(socket.messages.filter((m) => m.t === 'rule').map((m) => [m.action, m.rule, m.note]), [['block', 'No Control Panel', 'Ask first.']]);
+  assert.equal((await record()).live.locked, false);
+
+  say({ t: 'open', id: 'p13', program: 'regedit', command: '', title: '', again: false });
+  await until(async () => (await record()).live.lockedBy === 'No registry', 'suspension');
+  assert.equal((await user.call('POST', `/api/records/${id}/lock`, { locked: false })).status, 403);
+  await admin.ok('POST', `/api/records/${id}/lock`, { locked: false });
+
+  // What cannot be closed must not stay in use.
+  say({ t: 'stuck', id: 'p11' });
+  await until(async () => (await record()).live.lockedBy === 'No Control Panel', 'suspension');
+  await admin.ok('POST', `/api/records/${id}/lock`, { locked: false });
+
+  say({ t: 'open', id: 'w14', program: 'explorer', command: '', title: 'Network Connections', again: false });
+  assert.match(await until(() => socket.ended, 'end'), /Ended by the command rule "No network"/);
+  await until(async () => (await record()).ended_at, 'saved record');
+
+  const log = await admin.ok('GET', `/api/records/${id}/commands`);
+  assert.deepEqual(log.map((c: any) => [c.command, c.outcome, c.rule]), [
+    ['"C:\\Windows\\notepad.exe" plan.txt', 'run', ''], ['"C:\\Windows\\System32\\control.exe"', 'block', 'No Control Panel'], ['regedit', 'suspend', 'No registry'],
+    ['(could not be closed)', 'suspend', 'No Control Panel'], ['Network Connections (explorer)', 'terminate', 'No network'],
+  ]);
+  const violations = await admin.ok('GET', '/api/violations');
+  assert.deepEqual(violations.map((v: any) => [v.outcome, v.kind]), [['terminate', 'desktop'], ['suspend', 'desktop'], ['suspend', 'desktop'], ['block', 'desktop']]);
+  // Browsers and the recording never see the guard's channel.
+  const replay = (await user.call('GET', `/api/records/${id}/desktop`)).body;
+  for (const text of [socket.output, watcher.output, replay]) assert.ok(!text.includes('KRGUARD'));
+  await admin.ok('POST', `/api/assets/${assetId}/forget-guard`);
+  assert.equal((await admin.ok('GET', '/api/assets'))[0].guard_seen_at, null);
 });
 
 test('a changed certificate stops the session before the password is sent', { skip }, async () => {

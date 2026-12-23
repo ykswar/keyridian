@@ -2,6 +2,7 @@ import Guacamole from 'guacamole-common-js';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, socketUrl } from './api.ts';
 import { duration } from './format.ts';
+import { CommandList } from './terminal.tsx';
 import { Problem } from './ui.tsx';
 
 /** Carries Guacamole instructions over the same kind of socket that terminals use. */
@@ -47,12 +48,15 @@ function mount(box: HTMLElement, display: any): () => void {
   };
 }
 
+/** What a command rule closed on the desktop. */
+export interface Stopped { action: string; rule: string; note: string; what: string }
+
 const CTRL = 0xffe3;
 const ALT = 0xffe9;
 const DELETE = 0xffff;
 const WINDOWS = 0xffeb;
 
-export function OwnDesktop({ requestId, onState }: { requestId: string; onState: (s: { ended?: string; locked?: boolean; lockedBy?: string; id?: string }) => void }) {
+export function OwnDesktop({ requestId, onState }: { requestId: string; onState: (s: { ended?: string; locked?: boolean; lockedBy?: string; id?: string; stopped?: Stopped }) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const client = useRef<any>(null);
   const report = useRef(onState);
@@ -75,6 +79,7 @@ export function OwnDesktop({ requestId, onState }: { requestId: string; onState:
             report.current({ id: m.id });
             el.focus();
           } else if (m.t === 'lock') report.current({ locked: m.v, lockedBy: m.by });
+          else if (m.t === 'rule') report.current({ stopped: m });
           else if (m.t === 'end') end(m.reason);
         },
         close: () => end('The connection to Keyridian was lost'),
@@ -178,7 +183,7 @@ export function WatchDesktop({ sessionId, onEnd }: { sessionId: string; onEnd?: 
   );
 }
 
-export function ReplayDesktop({ sessionId }: { sessionId: string }) {
+export function ReplayDesktop({ sessionId, from = 0 }: { sessionId: string; from?: number }) {
   const box = useRef<HTMLDivElement>(null);
   const [file, setFile] = useState<{ blob: Blob; complete: boolean } | null>(null);
   const recording = useRef<any>(null);
@@ -209,7 +214,8 @@ export function ReplayDesktop({ sessionId }: { sessionId: string }) {
     r.onload = () => {
       setTotal(r.getDuration());
       setLoaded(true);
-      r.play();
+      if (from > 3000) r.seek(Math.min(from - 3000, r.getDuration()), () => r.play());
+      else r.play();
     };
     r.onerror = (message: string) => setError(message);
     r.onplay = () => setPlaying(true);
@@ -232,15 +238,20 @@ export function ReplayDesktop({ sessionId }: { sessionId: string }) {
     else if (at >= total) r.seek(0, () => r.play());
     else r.play();
   };
+  const jump = (ms: number) => {
+    setAt(ms);
+    recording.current.seek(ms);
+  };
   return (
     <div className="col">
       {!file.complete && <div className="notice warn">This recording is incomplete. It was cut off or changed, and only the part that could be verified is shown.</div>}
       <div ref={box} className="desktop" />
       <div className="row">
         <button className="btn primary" disabled={!loaded} onClick={toggle}>{playing ? 'Pause' : loaded && at >= total ? 'Play again' : 'Play'}</button>
-        <input type="range" aria-label="Position" disabled={!loaded} min={0} max={Math.max(1, total)} value={at} onChange={(e) => { const ms = Number(e.target.value); setAt(ms); recording.current.seek(ms); }} style={{ flex: '1 1 200px', accentColor: 'var(--acc)' }} />
+        <input type="range" aria-label="Position" disabled={!loaded} min={0} max={Math.max(1, total)} value={at} onChange={(e) => jump(Number(e.target.value))} style={{ flex: '1 1 200px', accentColor: 'var(--acc)' }} />
         <span className="small mono">{duration(at)} / {duration(total)}</span>
       </div>
+      <CommandList sessionId={sessionId} at={at} onPick={(ms) => loaded && jump(Math.min(total, Math.max(0, ms - 1500)))} />
     </div>
   );
 }

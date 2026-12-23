@@ -39,7 +39,7 @@ export function Records() {
                 {live.map((r) => (
                   <tr key={r.id}>
                     <td className="name">{r.person}</td><td>{r.account} on {r.asset}</td><td>{when(r.started_at)}</td>
-                    <td><span className="key"><span className="dot" />{r.live.lockedBy ? 'Suspended' : r.live.locked ? 'Input locked' : 'Recording'}</span>{r.live.lockedBy && <div className="bad tiny">Rule: {r.live.lockedBy}</div>}<div className="muted tiny">{timeLeft(r.live.expiresAt)}</div></td>
+                    <td><span className="key"><span className="dot" />{r.live.lockedBy ? 'Suspended' : r.live.locked ? 'Input locked' : 'Recording'}</span>{r.live.lockedBy && <div className="bad tiny">Rule: {r.live.lockedBy}</div>}{r.live.guard === 'waiting' && <div className="muted tiny">Waiting for Windows Guard</div>}{r.live.guard === 'missing' && <div className="warn tiny">No Windows Guard, so no rules</div>}<div className="muted tiny">{timeLeft(r.live.expiresAt)}</div></td>
                     <td className="actions">
                       {me.can('records.view') && <button className="link" onClick={() => setOpen({ row: r, view: 'watch' })}>Watch</button>}
                       {me.can('records.control') && <button className="link" disabled={action.busy} onClick={() => post(`/records/${r.id}/lock`, { locked: !r.live.locked })}>{r.live.locked ? 'Unlock' : 'Lock'}</button>}

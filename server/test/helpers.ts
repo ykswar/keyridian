@@ -7,6 +7,7 @@ import pg from 'pg';
 import WebSocket from 'ws';
 import { buildApp } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
+import { Framer, instruction } from '../src/desktop.ts';
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres';
 
@@ -136,6 +137,17 @@ export class Socket {
     return this.messages.find((m) => m.t === 'ready');
   }
 }
+
+/** Answers as the browser does, because guacd drops people who stay silent. */
+export const stayAlive = (socket: Socket) => {
+  const framer = new Framer();
+  let at = 0;
+  const timer = setInterval(() => {
+    framer.push(socket.output.slice(at), (e) => e[0] === 'sync' && socket.type(instruction('sync', e[1])));
+    at = socket.output.length;
+  }, 50);
+  socket.ws.on('close', () => clearInterval(timer));
+};
 
 export async function until<T>(check: () => T | Promise<T>, what: string, ms = 12000): Promise<NonNullable<T>> {
   const end = Date.now() + ms;

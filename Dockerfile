@@ -16,6 +16,7 @@ COPY web/package.json web/
 RUN npm ci --omit=dev --workspace server --no-audit --no-fund && mkdir /data && chown node:node /data
 COPY server/src server/src
 COPY server/migrations server/migrations
+COPY server/guard server/guard
 COPY --from=web /app/web/dist web/dist
 USER node
 VOLUME /data
