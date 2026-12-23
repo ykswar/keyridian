@@ -1,6 +1,6 @@
 # Keyridian
 
-Privileged access management: a vault for admin accounts, approval before use, recorded SSH, RDP and web application sessions, automatic password rotation and a tamper-evident audit log.
+Privileged access management: a vault for admin accounts, approval before use for everyone but administrators, recorded SSH, RDP and web application sessions, automatic password rotation and a tamper-evident audit log.
 
 **Status: early version.** It has automated tests but no independent security review. Do not store production passwords in it yet.
 
@@ -9,10 +9,10 @@ Privileged access management: a vault for admin accounts, approval before use, r
 | Menu | |
 |---|---|
 | Dashboard | Live sessions with a live view, approvals, rotation status, latest audit entries |
-| Requests | Ask for time-limited access, approve or deny (up to three approvers, never your own request), revoke |
+| Requests | Ask for time-limited access (administrators do not need to), approve or deny (up to three approvers, never your own request), revoke |
 | Records | Watch, lock and end live sessions, replay encrypted recordings, list of the commands typed and pages opened |
 | Assets | Onboard Linux, Windows, databases, network devices, anything with SSH, and web applications, group them in enclaves (server groups) and archetypes (platforms), check whether they answer, confirm SSH host keys and RDP certificates |
-| Credentials | Encrypted vault for passwords and SSH keys, rotation for Linux, PostgreSQL and local Windows accounts |
+| Credentials | Encrypted vault for passwords and SSH keys, Connect without a request for administrators, rotation for Linux, PostgreSQL and local Windows accounts |
 | Policies | Approvals, longest access, tickets, rotation schedule, who may ask, and command rules, for Linux, Windows and web applications, that block a command, program or page, suspend or end the session |
 | Violation Center | Only the commands that a command rule stopped, and the Windows programs it closed: who, where, which rule and what happened, with replay, unlock and CSV export |
 | Users & Roles | People, built-in and custom roles, two-step sign-in (TOTP) |
@@ -32,10 +32,21 @@ Privileged access management: a vault for admin accounts, approval before use, r
 
 See [deploy/README.md](deploy/README.md). To try it on a laptop: `deploy/install.sh localhost --demo`
 
+## Roles
+
+| Role | |
+|---|---|
+| Administrator | Everything. Opens any account at once under Credentials, without a request or approval |
+| Approver | Decides on requests, watches and ends sessions, sees assets. Asks for access like a user, and somebody else approves it |
+| Auditor | Reads records, reports and the audit log. Opens no sessions |
+| User | Only Dashboard and Requests: asks for access and opens what was approved |
+
+Direct access skips the request, not the control: sessions are recorded, command rules apply, and Reporting shows them as "Direct access". The policy of the account still sets the longest session and whether the password may be shown. A custom role can get it too ("Open any account at once"). Menus that a role does not have are refused by the server as well, not only hidden.
+
 ## How secrets are protected
 
 - Each secret is encrypted with its own AES-256-GCM key, and that key with the master key. The master key is never in the database.
-- The browser never receives a password during a session. It only sees one through an approved "see the password" request, if the policy allows that.
+- The browser never receives a password during a session. It only sees one through an approved "see the password" request, or directly for an administrator, and only if the policy allows that.
 - Keyridian signs in only to servers whose host key someone confirmed.
 - Rotation saves the new password before it changes the server, and replaces the old one only after a sign-in with the new one worked.
 - Audit entries are chained with a keyed hash. Changing or removing an old entry shows in Reporting. Removing the newest entries straight from the database does not, so ship the app's log output to another system as well: every entry is also written there.

@@ -89,7 +89,7 @@ function CommandLog() {
 function PersonAccess({ person, onClose }: { person: any; onClose: () => void }) {
   const { data, error } = useApi<any[]>(`/matrix/${person.id}`);
   return (
-    <Dialog wide title={`What ${person.name} can ask for`} onClose={onClose}>
+    <Dialog wide title={`What ${person.name} can reach`} onClose={onClose}>
       <Problem>{error}</Problem>
       <div className="scroll">
         <table className="log" style={{ minWidth: 760 }}>
@@ -98,7 +98,7 @@ function PersonAccess({ person, onClose }: { person: any; onClose: () => void })
             {data?.map((r) => (
               <tr key={`${r.asset} ${r.account}`}>
                 <td className="name">{r.asset}</td><td>{r.account}{r.open_now && <div><span className="key tiny"><span className="dot" />Access is open now</span></div>}</td><td>{r.enclave || <span className="muted">None</span>}</td><td>{r.archetype}</td>
-                <td>{r.policy}<div className="muted tiny">{r.approvals ? plural(r.approvals, 'approval') : 'No approval needed'}</div></td><td>{when(r.last_session)}</td>
+                <td>{r.policy}<div className="muted tiny">{r.access === 'direct' ? 'Directly, without a request' : r.approvals ? plural(r.approvals, 'approval') : 'No approval needed'}</div></td><td>{when(r.last_session)}</td>
               </tr>
             ))}
           </tbody>
@@ -120,7 +120,7 @@ function Matrix() {
         <Chips label="Columns" value={by} options={[['enclave', 'By enclave'], ['archetype', 'By archetype']]} onChange={setBy} />
         <a className="btn" href="/api/matrix/export.csv" download>Export CSV</a>
       </div>
-      <p className="soft small">Who may ask for which accounts, from the role of the person and the policy of the account. Each cell counts the accounts; select it for the list.</p>
+      <p className="soft small">Who can reach which accounts, from the role of the person and the policy of the account. Administrators open them directly, everyone else asks first. Each cell counts the accounts; select it for the list.</p>
       <Problem>{error}</Problem>
       {data && (data.groups.length ? (
         <div className="scroll">
@@ -258,11 +258,11 @@ function People({ period }: { period: Period }) {
   return (
     <>
       <section className="card col">
-        <ReportHead title="All users" name="people" period={period}>Everyone who can sign in to Keyridian, the enclaves and accounts they may ask for now, and what they did in this period. Select a number of accounts for the list.</ReportHead>
+        <ReportHead title="All users" name="people" period={period}>Everyone who can sign in to Keyridian, the enclaves and accounts they can reach now, directly or with a request, and what they did in this period. Select a number of accounts for the list.</ReportHead>
         <Problem>{error}</Problem>
         <div className="scroll">
           <table className="log" style={{ minWidth: 960 }}>
-            <thead><tr><th>Person</th><th>Role</th><th>Enclaves</th><th>Can ask for</th><th>Requests</th><th>Sessions</th><th>Violations</th><th>Last sign-in</th></tr></thead>
+            <thead><tr><th>Person</th><th>Role</th><th>Enclaves</th><th>Can reach</th><th>Requests</th><th>Sessions</th><th>Violations</th><th>Last sign-in</th></tr></thead>
             <tbody>
               {data?.map((p) => (
                 <tr key={p.id}>
@@ -301,7 +301,7 @@ function TargetAccess({ period }: { period: Period }) {
               <tr key={r.session_id ?? `reveal ${i}`}>
                 <td className="nowrap">{when(r.started)}</td><td className="name">{r.person}<div className="muted tiny" style={{ fontWeight: 400 }}>{r.from_address}</div></td><td>{r.account} on {r.asset}<div className="muted tiny">{r.platform}</div></td><td>{r.enclave ?? <span className="muted">None</span>}</td>
                 <td>{r.kind === 'reveal' ? <span className="muted">Password shown</span> : r.ended ? duration(r.duration_ms) : 'Still open'}</td>
-                <td style={{ maxWidth: 200 }}>{r.reason}{r.ticket && <div className="muted tiny">{r.ticket}</div>}</td><td>{r.approved_by || <span className="muted">No approval needed</span>}</td>
+                <td style={{ maxWidth: 200 }}>{r.reason}{r.ticket && <div className="muted tiny">{r.ticket}</div>}</td><td>{r.approved_by || <span className="muted">{r.direct ? 'Direct access' : 'No approval needed'}</span>}</td>
                 <td>{r.kind === 'reveal' ? '' : r.actions}{r.violations > 0 && <div className="bad tiny">{plural(r.violations, 'stopped', 'stopped')}</div>}</td><td>{r.how_it_ended}</td>
                 <td className="actions no-print">{me.can('records.view') && r.ended && r.recording_state !== 'purged' && <button className="link" onClick={() => setOpen(r)}>Replay</button>}</td>
               </tr>

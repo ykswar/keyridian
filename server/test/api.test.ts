@@ -39,7 +39,7 @@ test('each role reaches only its own menus', async () => {
   const { client: user } = await addPerson(server, admin, 'plain', 'User');
   const { client: auditor } = await addPerson(server, admin, 'auditor', 'Auditor');
   const status = async (c: Client, method: string, path: string, body?: unknown) => (await c.call(method, path, body)).status;
-  for (const path of ['/api/assets', '/api/credentials', '/api/users', '/api/audit', '/api/settings', '/api/health', '/api/reports/access', '/api/reports/violations.csv', '/api/enclaves', '/api/command-rules', '/api/commands', '/api/matrix', '/api/violations', '/api/violations/export.csv']) assert.equal(await status(user, 'GET', path), 403, path);
+  for (const path of ['/api/records', '/api/policies', '/api/roles', '/api/search?q=a', '/api/assets', '/api/credentials', '/api/users', '/api/audit', '/api/settings', '/api/health', '/api/reports/access', '/api/reports/violations.csv', '/api/enclaves', '/api/command-rules', '/api/commands', '/api/matrix', '/api/violations', '/api/violations/export.csv']) assert.equal(await status(user, 'GET', path), 403, path);
   assert.equal(await status(auditor, 'GET', '/api/audit'), 200);
   assert.equal(await status(auditor, 'POST', '/api/assets', {}), 403);
   assert.equal(await status(auditor, 'POST', '/api/policies', {}), 403);
@@ -147,6 +147,51 @@ test('approval rules hold', async () => {
 
   const listed = (await admin.ok('GET', '/api/credentials')).find((c: any) => c.id === credentialId);
   assert.ok(!('secret' in listed) && !('pending_secret' in listed));
+});
+
+test('an administrator opens an account without a request, and nobody else does', async () => {
+  const { client: person } = await addPerson(server, admin, 'direct', 'User');
+  const { client: approver } = await addPerson(server, admin, 'indirect', 'Approver');
+  const { client: chief, id: chiefId } = await addPerson(server, admin, 'chief', 'Administrator');
+  const { id: enclaveId } = await admin.ok('POST', '/api/enclaves', { name: 'Direct zone' });
+  const { id: assetId } = await admin.asset('Linux', { name: 'direct-host', enclaveId, address: '127.0.0.1', port: 9 });
+  const policies = await admin.ok('GET', '/api/policies');
+  const { roles } = await admin.ok('GET', '/api/roles');
+  const { id: policyId } = await admin.ok('POST', '/api/policies', {
+    name: 'Users only', description: '', approvalsRequired: 2, maxMinutes: 45, ticketRequired: true, allowReveal: true, rotationDays: null, rotateAfterUse: false, passwordLength: 24,
+    requesterRoles: [roles.find((r: any) => r.name === 'User').id],
+  });
+  const add = async (username: string, policy: string) => (await admin.ok('POST', '/api/credentials', { assetId, username, kind: 'password', secret: `secret of ${username}`, policyId: policy })).id;
+  const [open, critical] = [await add('ops', policyId), await add('root', policies.find((p: any) => p.name === 'Critical').id)];
+  const direct = (c: Client, credentialId: string, mode = 'session') => c.call('POST', '/api/requests/direct', { credentialId, mode });
+
+  for (const c of [person, approver]) assert.equal((await direct(c, open)).status, 403);
+  assert.match((await direct(chief, critical, 'reveal')).body.message, /does not allow showing/);
+  assert.equal((await direct(chief, critical)).status, 200);
+  const shown = (await direct(chief, open, 'reveal')).body.id;
+  assert.equal((await person.call('POST', `/api/requests/${shown}/reveal`)).status, 403);
+  assert.equal((await person.call('GET', `/api/requests/${shown}`)).status, 404);
+  assert.equal((await chief.ok('POST', `/api/requests/${shown}/reveal`)).secret, 'secret of ops');
+  assert.ok(!(await approver.ok('GET', '/api/requests')).some((r: any) => r.direct));
+
+  const zone = `enclave=${enclaveId}`;
+  assert.deepEqual((await admin.ok('GET', `/api/reports/access?${zone}`)).map((r: any) => [r.person, r.account, r.direct, r.approved_by]), [['chief person', 'ops', true, '']]);
+  assert.equal((await admin.ok('GET', `/api/reports/people?${zone}`)).find((p: any) => p.username === 'chief').requests, 0);
+  const reach = async (id: string) => (await admin.ok('GET', `/api/matrix/${id}`)).filter((r: any) => r.asset === 'direct-host').map((r: any) => [r.account, r.access, r.approvals]);
+  assert.deepEqual(await reach(chiefId), [['ops', 'direct', 0], ['root', 'direct', 0]]);
+  assert.ok((await admin.ok('GET', '/api/audit?group=request')).some((e: any) => e.action === 'request.direct' && e.target === 'ops on direct-host'));
+
+  // Access that never became a session does not stay open.
+  const unused = (await direct(chief, open)).body.id;
+  await server.ctx.db.pool.query("UPDATE requests SET created_at = now() - interval '3 minutes' WHERE id = $1", [unused]);
+  await server.ctx.access.expireDue();
+  assert.equal((await chief.ok('GET', `/api/requests/${unused}`)).status, 'finished');
+  assert.equal((await chief.ok('GET', `/api/requests/${shown}`)).status, 'approved');
+
+  // Losing the role ends what is open.
+  const kept = (await direct(chief, open, 'reveal')).body.id;
+  await admin.ok('PUT', `/api/users/${chiefId}`, { name: 'Chief', roleId: roles.find((r: any) => r.name === 'User').id, active: true });
+  assert.equal((await server.ctx.db.one('SELECT status FROM requests WHERE id = $1', [kept])).status, 'revoked');
 });
 
 test('the audit log cannot be changed quietly', async () => {

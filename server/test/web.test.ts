@@ -142,7 +142,7 @@ test('Keyridian signs in to a web application, logs its pages and applies rules'
   assert.deepEqual(lines.filter(([, outcome]: string[]) => outcome !== 'run'), [
     ['GET /settings?…', 'block', 'No settings'], ['DELETE /api/people/Rani', 'suspend', 'No removing'], ['GET /people#/orders', 'terminate', 'No orders'],
   ]);
-  const replay = (await user.call('GET', `/api/records/${id}/desktop`)).body;
+  const replay = (await admin.call('GET', `/api/records/${id}/desktop`)).body;
   for (const text of [replay, socket.output, JSON.stringify(socket.messages), JSON.stringify(await admin.ok('GET', '/api/audit'))]) assert.ok(!text.includes(SECRET));
   assert.equal((await admin.ok('GET', '/api/reports/violations')).length, 3);
   const [used] = await admin.ok('GET', '/api/reports/access');

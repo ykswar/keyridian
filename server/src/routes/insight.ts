@@ -43,14 +43,15 @@ export const COMMANDS = `
     AND ($3::timestamptz IS NULL OR x.at >= $3) AND ($4::timestamptz IS NULL OR x.at < $4) AND ($5::bigint IS NULL OR x.id < $5)
   ORDER BY x.id DESC`;
 
-/** Who may ask for which account: the same rule that the request form applies. */
+/** Who can reach which account: with a request, by the same rule that the request form applies, or directly. */
 export const MATRIX = `
-  FROM users u JOIN roles r ON r.id = u.role_id JOIN policies p ON r.id = ANY(p.requester_roles) JOIN credentials c ON c.policy_id = p.id
+  FROM users u JOIN roles r ON r.id = u.role_id CROSS JOIN LATERAL (SELECT 'access.direct' = ANY(r.permissions) AS direct) d
+    JOIN policies p ON d.direct OR ('requests.create' = ANY(r.permissions) AND r.id = ANY(p.requester_roles)) JOIN credentials c ON c.policy_id = p.id
     JOIN assets a ON a.id = c.asset_id JOIN archetypes t ON t.id = a.archetype_id LEFT JOIN enclaves e ON e.id = a.enclave_id
-  WHERE u.active AND 'requests.create' = ANY(r.permissions)`;
+  WHERE u.active`;
 const OPEN_NOW = `EXISTS (SELECT 1 FROM requests q WHERE q.requester_id = u.id AND q.credential_id = c.id AND q.status = 'approved' AND q.expires_at > now())`;
 const MATRIX_ROW = `u.display_name AS person, u.username, r.name AS role, coalesce(e.name, '') AS enclave, t.name AS archetype, a.name AS asset, c.username AS account, p.name AS policy,
-  p.approvals_required AS approvals, ${OPEN_NOW} AS open_now, (SELECT max(s.started_at) FROM sessions s WHERE s.user_id = u.id AND s.credential_id = c.id) AS last_session`;
+  CASE WHEN d.direct THEN 0 ELSE p.approvals_required END AS approvals, CASE WHEN d.direct THEN 'direct' ELSE 'request' END AS access, ${OPEN_NOW} AS open_now, (SELECT max(s.started_at) FROM sessions s WHERE s.user_id = u.id AND s.credential_id = c.id) AS last_session`;
 
 export const sheet = (columns: string[], rows: any[]) => [columns, ...rows.map((r) => columns.map((c) => r[c]))].map((line) => line.map(csvCell).join(',')).join('\r\n');
 export const COMMAND_COLUMNS = ['at', 'person', 'account', 'asset', 'enclave', 'archetype', 'command', 'outcome', 'rule', 'session_id'];
@@ -165,7 +166,7 @@ export async function insightRoutes(app: FastifyInstance, ctx: Context): Promise
   });
 
   app.get('/api/matrix/export.csv', csv, async (req, reply) =>
-    download(req.user, reply, 'matrix', ['person', 'username', 'role', 'enclave', 'archetype', 'asset', 'account', 'policy', 'approvals', 'open_now', 'last_session'],
+    download(req.user, reply, 'matrix', ['person', 'username', 'role', 'enclave', 'archetype', 'asset', 'account', 'policy', 'access', 'approvals', 'open_now', 'last_session'],
       await db.rows(`SELECT ${MATRIX_ROW} ${MATRIX} ORDER BY person, enclave, asset, account LIMIT ${EXPORT_ROWS}`)),
   );
 }

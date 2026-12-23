@@ -83,7 +83,7 @@ const ORDER: Rotation[] = ['failed', 'overdue', 'waiting', 'manual', 'rotated'];
 const PEOPLE = `
   SELECT u.id, u.display_name AS person, u.username, r.name AS role, CASE WHEN u.active THEN 'active' ELSE 'off' END AS status, u.mfa_enabled AS two_step, u.created_at AS added, u.last_login_at AS last_sign_in,
          coalesce(m.enclaves, '{}') AS enclaves, coalesce(m.platforms, '{}') AS platforms, coalesce(m.assets, 0) AS assets, coalesce(m.accounts, 0) AS accounts,
-         (SELECT count(*) FROM requests q JOIN credentials c ON c.id = q.credential_id JOIN assets a ON a.id = c.asset_id WHERE q.requester_id = u.id AND q.created_at >= $1 AND q.created_at < $2 AND ${IN_ENCLAVE}) AS requests,
+         (SELECT count(*) FROM requests q JOIN credentials c ON c.id = q.credential_id JOIN assets a ON a.id = c.asset_id WHERE q.requester_id = u.id AND NOT q.direct AND q.created_at >= $1 AND q.created_at < $2 AND ${IN_ENCLAVE}) AS requests,
          (SELECT count(*) FROM sessions s JOIN credentials c ON c.id = s.credential_id JOIN assets a ON a.id = c.asset_id WHERE s.user_id = u.id AND s.started_at >= $1 AND s.started_at < $2 AND ${IN_ENCLAVE}) AS sessions,
          (SELECT count(*) FROM session_commands x JOIN sessions s ON s.id = x.session_id JOIN credentials c ON c.id = s.credential_id JOIN assets a ON a.id = c.asset_id
           WHERE s.user_id = u.id AND x.outcome <> 'run' AND x.at >= $1 AND x.at < $2 AND ${IN_ENCLAVE}) AS violations
@@ -101,7 +101,7 @@ const ACCESS = `
     SELECT NULL, q.id, q.credential_id, q.requester_id, q.used_at, NULL, NULL, '', '', 'reveal', NULL FROM requests q WHERE q.mode = 'reveal' AND q.used_at >= $1 AND q.used_at < $2
   )
   SELECT x.session_id, x.kind, x.recording_state, x.started_at AS started, x.ended_at AS ended, u.display_name AS person, c.username AS account, a.name AS asset, a.protocol, t.name AS platform, e.name AS enclave,
-         x.duration_ms, x.client_ip AS from_address, q.reason, q.ticket, x.end_reason AS how_it_ended,
+         x.duration_ms, x.client_ip AS from_address, q.reason, q.ticket, q.direct, x.end_reason AS how_it_ended,
          (SELECT coalesce(string_agg(au.display_name, ', ' ORDER BY ap.at), '') FROM approvals ap JOIN users au ON au.id = ap.user_id WHERE ap.request_id = q.id AND ap.decision = 'approve') AS approved_by,
          (SELECT count(*) FROM session_commands k WHERE k.session_id = x.session_id) AS actions,
          (SELECT count(*) FROM session_commands k WHERE k.session_id = x.session_id AND k.outcome <> 'run') AS violations
@@ -145,7 +145,7 @@ export async function reportRoutes(app: FastifyInstance, ctx: Context): Promise<
       rows: async (p) => (await people(p)).map((r) => ({ ...r, enclaves: r.enclaves.join('; '), platforms: r.platforms.join('; ') })),
     },
     access: {
-      columns: ['started', 'ended', 'person', 'account', 'asset', 'platform', 'enclave', 'kind', 'minutes', 'reason', 'ticket', 'approved_by', 'from_address', 'actions', 'violations', 'how_it_ended', 'session_id'],
+      columns: ['started', 'ended', 'person', 'account', 'asset', 'platform', 'enclave', 'kind', 'minutes', 'reason', 'ticket', 'direct', 'approved_by', 'from_address', 'actions', 'violations', 'how_it_ended', 'session_id'],
       rows: async (p) => (await used(p, EXPORT_ROWS)).map((r) => ({ ...r, minutes: r.duration_ms === null ? null : Math.round(r.duration_ms / 6000) / 10 })),
     },
     violations: { columns: COMMAND_COLUMNS, rows: (p) => violations(p, EXPORT_ROWS) },
@@ -168,7 +168,7 @@ export async function reportRoutes(app: FastifyInstance, ctx: Context): Promise<
     const at = `JOIN credentials c ON c.id = q.credential_id JOIN assets a ON a.id = c.asset_id`;
     const within = `q.created_at >= $1 AND q.created_at < $2 AND ${IN_ENCLAVE}`;
     const [requests, sessions, accounts, unused] = await Promise.all([
-      db.rows(`SELECT q.status, count(*) AS n FROM requests q ${at} WHERE ${within} GROUP BY q.status`, v),
+      db.rows(`SELECT q.status, count(*) AS n FROM requests q ${at} WHERE NOT q.direct AND ${within} GROUP BY q.status`, v),
       db.one(`SELECT count(*) AS n, coalesce(sum(q.duration_ms), 0)::bigint AS ms FROM sessions q ${at} WHERE q.started_at >= $1 AND q.started_at < $2 AND ${IN_ENCLAVE}`, v),
       db.rows(
         `SELECT c.username || ' on ' || a.name AS name, p.name AS policy, count(q.id) AS requests, count(DISTINCT q.requester_id) AS people

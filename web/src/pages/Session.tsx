@@ -10,8 +10,7 @@ import { OwnTerminal } from '../terminal.tsx';
 /** One session, in its own tab. */
 export function Session() {
   const { requestId = '' } = useParams();
-  const { data } = useApi<any[]>('/requests', 30_000);
-  const request = data?.find((r) => r.id === requestId);
+  const { data: request, error } = useApi(`/requests/${requestId}`, 30_000);
   const [state, setState] = useState<{ ended?: string; locked?: boolean; lockedBy?: string; id?: string; stopped?: Stopped; login?: string }>({});
   const update = (s: typeof state) => setState((old) => ({ ...old, ...s }));
   const web = request?.protocol === 'web';
@@ -43,7 +42,7 @@ export function Session() {
       {live && state.login === 'failed' && <div className="notice warn" role="alert">The application did not accept the sign-in. The password in the vault may be out of date, or the application wants something more. Tell the person who manages credentials.</div>}
       {live && state.login === 'no-form' && <div className="notice warn" role="alert">Keyridian found no sign-in form on this page. An administrator can point it to the right fields under Assets.</div>}
       {state.ended && <div className="notice bad" role="alert">{state.ended.replace(/\.$/, '')}. You can close this tab.</div>}
-      {!data ? <p className="muted">Loading…</p> : request?.protocol === 'rdp' || web
+      {!request ? <p className="muted">{error || 'Loading…'}</p> : request.protocol === 'rdp' || web
         ? <Suspense><OwnDesktop requestId={requestId} onState={update} browser={web} /></Suspense>
         : <OwnTerminal requestId={requestId} onState={update} />}
       <p className="tiny muted">{web ? 'The whole screen is recorded, and so is every page you open.' : request?.protocol === 'rdp' ? 'The whole screen is recorded, and so are the programs you open.' : 'Everything shown here and every command you type is recorded.'} Closing this tab ends the session.</p>

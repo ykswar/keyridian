@@ -4,6 +4,9 @@ import type { Db, Queryable } from './db.ts';
 import type { Gateway } from './gateway.ts';
 import type { SettingsStore } from './settings.ts';
 
+/** Direct access lasts only as long as the role of the person has it. Expects the request as r. */
+export const STILL_ALLOWED = `(NOT r.direct OR EXISTS (SELECT 1 FROM users du JOIN roles dr ON dr.id = du.role_id WHERE du.id = r.requester_id AND 'access.direct' = ANY(dr.permissions)))`;
+
 type Closed = 'cancelled' | 'revoked' | 'finished' | 'expired';
 
 const REASON: Record<Closed, string> = {
@@ -62,5 +65,12 @@ export class Access {
       [this.#settings.current.requestExpiryHours],
     );
     for (const { id } of due) await this.close(id, 'expired', SYSTEM);
+    // Nobody hands direct access back, so it ends with its session. The two minutes are for a page that reloads.
+    const left = await this.#db.rows<{ id: string }>(
+      `SELECT r.id FROM requests r WHERE r.direct AND r.mode = 'session' AND r.status = 'approved'
+         AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.request_id = r.id AND s.ended_at IS NULL)
+         AND greatest(r.created_at, (SELECT max(s.ended_at) FROM sessions s WHERE s.request_id = r.id)) < now() - interval '2 minutes'`,
+    );
+    for (const { id } of left) await this.close(id, 'finished', SYSTEM);
   }
 }

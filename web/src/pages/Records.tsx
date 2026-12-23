@@ -41,9 +41,9 @@ export function Records() {
                     <td className="name">{r.person}</td><td>{r.account} on {r.asset}</td><td>{when(r.started_at)}</td>
                     <td><span className="key"><span className="dot" />{r.live.lockedBy ? 'Suspended' : r.live.locked ? 'Input locked' : 'Recording'}</span>{r.live.lockedBy && <div className="bad tiny">Rule: {r.live.lockedBy}</div>}{r.live.guard === 'waiting' && <div className="muted tiny">Waiting for Windows Guard</div>}{r.live.guard === 'missing' && <div className="warn tiny">No Windows Guard, so no rules</div>}<div className="muted tiny">{timeLeft(r.live.expiresAt)}</div></td>
                     <td className="actions">
-                      {me.can('records.view') && <button className="link" onClick={() => setOpen({ row: r, view: 'watch' })}>Watch</button>}
+                      <button className="link" onClick={() => setOpen({ row: r, view: 'watch' })}>Watch</button>
                       {me.can('records.control') && <button className="link" disabled={action.busy} onClick={() => post(`/records/${r.id}/lock`, { locked: !r.live.locked })}>{r.live.locked ? 'Unlock' : 'Lock'}</button>}
-                      {(me.can('records.control') || r.user_id === me.id) && <button className="link danger" disabled={action.busy} onClick={() => post(`/records/${r.id}/end`)}>End</button>}
+                      {me.can('records.control') && <button className="link danger" disabled={action.busy} onClick={() => post(`/records/${r.id}/end`)}>End</button>}
                     </td>
                   </tr>
                 ))}

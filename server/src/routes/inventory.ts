@@ -318,7 +318,7 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
   app.get('/api/credentials', { config: { access: 'assets.view' } }, async () => {
     const rows = await db.rows(
       `SELECT c.id, c.asset_id, c.username, c.kind, c.policy_id, c.is_manager, c.rotation_state, c.rotation_error, c.last_rotated_at, c.next_rotation_at, c.created_at,
-              a.name AS asset, a.type AS asset_type, a.protocol, a.rotation_port, p.name AS policy, ${ROTATABLE} AS rotatable
+              a.name AS asset, a.type AS asset_type, a.protocol, a.rotation_port, p.name AS policy, p.allow_reveal, ${ROTATABLE} AS rotatable
        FROM credentials c JOIN assets a ON a.id = c.asset_id JOIN policies p ON p.id = c.policy_id ORDER BY a.name, c.username`,
     );
     return rows.map((r) => ({ ...r, rotating: rotator.isRunning(r.id) }));

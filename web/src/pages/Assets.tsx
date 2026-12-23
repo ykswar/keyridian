@@ -295,6 +295,7 @@ export function Assets() {
                       )}
                     </td>
                     <td className="actions">
+                      {me.can('access.direct') && a.accounts > 0 && a.protocol !== 'postgres' && <Link className="link" to={`/credentials?q=${encodeURIComponent(a.name)}`}>Connect</Link>}
                       {manage && a.web_refused.length > 0 && <button className="link warn" onClick={() => setDialog({ kind: 'edit', asset: a })}>Refused hosts</button>}
                       {a.type === 'windows' && a.protocol === 'rdp' && <button className={`link ${a.guard_seen_at ? '' : 'warn'}`} onClick={() => setDialog({ kind: 'guard', asset: a })}>{a.guard_seen_at ? 'Guard' : 'Install Guard'}</button>}
                       {a.type === 'windows' && a.protocol === 'rdp' && <button className={`link ${a.rotationKeyState === 'changed' ? 'danger' : ''}`} onClick={() => setDialog({ kind: 'rotation', asset: a })}>{{ confirm: 'Confirm rotation key', changed: 'Rotation key changed', confirmed: 'Rotation' }[a.rotationKeyState as string] ?? 'Rotation setup'}</button>}

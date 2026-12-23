@@ -23,8 +23,8 @@ declare module 'fastify' {
     user: User;
   }
   interface FastifyContextConfig {
-    /** 'public' needs no login, 'onboarding' also works before the first password change or MFA setup, a permission needs that permission. */
-    access?: 'public' | 'onboarding' | 'any' | Permission;
+    /** 'public' needs no login, 'onboarding' also works before the first password change or MFA setup, a permission needs that permission, and a list needs one of them. */
+    access?: 'public' | 'onboarding' | 'any' | Permission | Permission[];
   }
 }
 
@@ -102,6 +102,6 @@ export function guard(app: FastifyInstance, logins: Logins, settings: SettingsSt
     if (access === 'onboarding') return;
     if (user.mustChangePassword) throw new HttpError(403, 'must_change_password', 'Choose a new password first.');
     if (settings.current.requireMfa && !user.mfaEnabled) throw new HttpError(403, 'must_set_mfa', 'Set up two-step sign-in first.');
-    if (access !== 'any' && !can(user, access)) throw forbidden();
+    if (access !== 'any' && ![access].flat().some((p) => can(user, p))) throw forbidden();
   });
 }

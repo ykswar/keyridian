@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, useApi } from '../api.ts';
 import { minutes, plural, timeLeft, when } from '../format.ts';
 import { Chips, Dialog, Empty, Field, Figures, FormDialog, PageHead, Problem, Secret, useAction, useMe } from '../ui.tsx';
@@ -54,7 +55,7 @@ function NewRequest({ onClose, onDone }: { onClose: () => void; onDone: (status:
   );
 }
 
-function Reveal({ request, onClose }: { request: any; onClose: () => void }) {
+export function Reveal({ request, onClose }: { request: any; onClose: () => void }) {
   const [secret, setSecret] = useState('');
   const { busy, error, run } = useAction();
   return (
@@ -85,7 +86,7 @@ export function Requests() {
 
   return (
     <>
-      <PageHead title="Requests">{me.can('requests.create') && <button className="btn primary" onClick={() => { setAsking(true); setSent(''); }}>Ask for access</button>}</PageHead>
+      <PageHead title="Requests">{me.can('access.direct') ? <Link className="btn" to="/credentials">Open an account directly</Link> : me.can('requests.create') && <button className="btn primary" onClick={() => { setAsking(true); setSent(''); }}>Ask for access</button>}</PageHead>
       <div className="stack">
         <Figures items={[
           { value: all.filter(decidable).length, label: 'waiting for you' },
