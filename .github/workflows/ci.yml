@@ -75,7 +75,7 @@ jobs:
         shell: powershell
         run: |
           server/test/windows-target.ps1 -Guacd "$env:RUNNER_TEMP\guacd.tar.gz"
-          node --test server/test/windows.test.ts
+          node --test --test-concurrency=1 server/test/windows.test.ts server/test/windows-rotation.test.ts
           exit $LASTEXITCODE
         env:
           TEST_GUACD: '4822'

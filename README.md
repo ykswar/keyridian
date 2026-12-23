@@ -12,7 +12,7 @@ Privileged access management: a vault for admin accounts, approval before use, r
 | Requests | Ask for time-limited access, approve or deny (up to three approvers, never your own request), revoke |
 | Records | Watch, lock and end live SSH and RDP sessions, replay encrypted recordings, list of the commands typed |
 | Assets | Onboard servers, group them in enclaves (server groups) and archetypes (platforms), check whether they answer, confirm SSH host keys and RDP certificates |
-| Credentials | Encrypted vault for passwords and SSH keys, rotation for Linux and PostgreSQL |
+| Credentials | Encrypted vault for passwords and SSH keys, rotation for Linux, PostgreSQL and local Windows accounts |
 | Policies | Approvals, longest access, tickets, rotation schedule, who may ask, and command rules, for Linux and Windows, that block a command or program, suspend or end the session |
 | Violation Center | Only the commands that a command rule stopped, and the Windows programs it closed: who, where, which rule and what happened, with replay, unlock and CSV export |
 | Users & Roles | People, built-in and custom roles, two-step sign-in (TOTP) |
@@ -22,7 +22,7 @@ Privileged access management: a vault for admin accounts, approval before use, r
 
 ## What does not work yet
 
-- Windows password rotation.
+- Rotation of Active Directory accounts.
 - Rotation of SSH keys, network devices and databases other than PostgreSQL.
 - Directory sign-in (LDAP, Active Directory, SSO).
 - Notifications by email or chat.
@@ -55,6 +55,21 @@ Removing old recordings (Configuration) keeps the command log.
 RDP runs through [guacd](https://guacamole.apache.org/), a separate container that only the app can reach. The server has to offer NLA or TLS; the old RDP encryption is refused, because it does not prove which server answers. An administrator confirms the certificate once, like an SSH host key. Windows makes a new one about every six months, and then it has to be confirmed again. Clipboard, files, printers and sound are off.
 
 The automated tests use xrdp (TLS), and Windows Server 2022 and 2025 (NLA).
+
+## Password rotation on Windows
+
+Passwords of local Windows accounts change over SSH, with the OpenSSH server that Microsoft ships with Windows Server 2019 and newer. Sessions keep using RDP. For each server:
+
+1. Download [server/guard/keyridian-rotation.ps1](server/guard/keyridian-rotation.ps1) under Assets, **Rotation setup**, and run it as administrator: `powershell -ExecutionPolicy Bypass -File .\keyridian-rotation.ps1 -KeyridianAddress <IP of Keyridian>`. It installs the SSH server if needed and opens port 22 for that address only.
+2. Turn on rotation for the asset, and confirm the SSH key that the script printed.
+3. Make one local administrator the manager account under Credentials. It sets the passwords of the other accounts. Without a manager, each account changes its own password, and has to be allowed to sign in over SSH (on Windows Server 2025: the group OpenSSH Users, see `-Account` in the script).
+
+As everywhere, the old password stays in the vault until a check with the new one worked. Good to know:
+
+- A Windows service, scheduled task or program that signs in with a rotated account stops working until it gets the new password. Leave such accounts on a policy without rotation.
+- When a manager sets a password, Windows drops what that account encrypted for itself, such as EFS files and saved passwords.
+- Turning rotation on starts the schedule from that moment. Nothing changes right away.
+- Domain accounts (`DOMAIN\name`) do not rotate, and a domain controller is refused, because it has no local accounts.
 
 ## Rules on Windows
 

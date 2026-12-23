@@ -6,13 +6,17 @@ import type { Vault } from './crypto.ts';
 import { generatePassword } from './crypto.ts';
 import type { Db } from './db.ts';
 import { conflict, messageOf, notFound } from './errors.ts';
-import { AuthError, connect, exec } from './ssh.ts';
-import type { Login } from './ssh.ts';
+import { AuthError, connect, exec, HostKeyError } from './ssh.ts';
+import type { Login, SshTarget } from './ssh.ts';
+import { accepted, localName, MAX_WINDOWS_PASSWORD, runWindows, WRONG_PASSWORD } from './windows.ts';
+import type { WindowsJob } from './windows.ts';
 
 export const secretContext = (credentialId: string) => `credential:${credentialId}`;
 
 /** SQL that is true for accounts this version can rotate. Expects aliases c and a. */
-export const ROTATABLE = "(c.kind = 'password' AND ((a.protocol = 'ssh' AND a.type IN ('linux', 'database')) OR a.protocol = 'postgres'))";
+export const ROTATABLE = String.raw`(c.kind = 'password' AND (
+  (a.protocol = 'ssh' AND a.type IN ('linux', 'database')) OR a.protocol = 'postgres'
+  OR (a.type = 'windows' AND (a.protocol = 'ssh' OR a.rotation_port IS NOT NULL) AND regexp_replace(c.username, '^\.\\', '') !~ '[\\@]')))`;
 
 export const LINUX_USER = /^[a-z_][a-z0-9_.-]{0,31}$/i;
 
@@ -28,6 +32,9 @@ interface Row {
   port: number;
   protocol: 'ssh' | 'postgres' | 'rdp';
   host_key: string | null;
+  type: string;
+  rotation_port: number | null;
+  rotation_key: string | null;
   tls_mode: 'off' | 'require' | 'verify';
   password_length: number;
   rotation_days: number | null;
@@ -61,7 +68,7 @@ export class Rotator {
   async #load(id: string): Promise<Row> {
     const row = await this.#db.one<Row>(
       `SELECT c.id, c.asset_id, c.username, c.kind, c.secret, c.pending_secret, a.name AS asset_name, a.address, a.port, a.protocol,
-              a.host_key, a.tls_mode, p.password_length, p.rotation_days, ${ROTATABLE} AS rotatable
+              a.host_key, a.type, a.rotation_port, a.rotation_key, a.tls_mode, p.password_length, p.rotation_days, ${ROTATABLE} AS rotatable
        FROM credentials c JOIN assets a ON a.id = c.asset_id JOIN policies p ON p.id = c.policy_id WHERE c.id = $1`,
       [id],
     );
@@ -96,6 +103,8 @@ export class Rotator {
         } finally {
           await client.end().catch(() => {});
         }
+      } else if (row.type === 'windows') {
+        return await this.#probeWindows(row, secret);
       } else if (row.protocol === 'ssh') {
         (await connect(row, { username: row.username, kind: row.kind, secret })).end();
       } else {
@@ -106,6 +115,63 @@ export class Rotator {
       const refused = error instanceof AuthError || (error as { code?: string }).code === '28P01';
       return { state: refused ? 'refused' : 'error', message: messageOf(error) };
     }
+  }
+
+  #manager(row: Row): Promise<{ id: string; username: string; kind: Login['kind']; secret: Buffer } | undefined> {
+    return this.#db.one('SELECT id, username, kind, secret FROM credentials WHERE asset_id = $1 AND is_manager AND id <> $2', [row.asset_id, row.id]);
+  }
+
+  /** Windows sessions run over RDP. Passwords go over the SSH port next to it. */
+  #windowsTarget(row: Row): SshTarget {
+    if (row.protocol === 'ssh') return row;
+    if (!row.rotation_port) throw new Error('Turn on password rotation for this asset first. Keyridian cannot try a password over RDP.');
+    if (!row.rotation_key) throw new HostKeyError('Confirm the SSH key for password rotation of this asset first.');
+    return { address: row.address, port: row.rotation_port, host_key: row.rotation_key };
+  }
+
+  async #runAsManager(row: Row, manager: { id: string; username: string; kind: Login['kind']; secret: Buffer }, job: WindowsJob, onSend?: () => void) {
+    const client = await connect(this.#windowsTarget(row), { username: localName(manager.username) ?? manager.username, kind: manager.kind, secret: this.#open(manager, manager.secret) }).catch((error) => {
+      throw new Error(`The manager account could not sign in: ${messageOf(error)}`);
+    });
+    client.on('error', () => {});
+    try {
+      onSend?.();
+      return await runWindows(client, job);
+    } finally {
+      client.end();
+    }
+  }
+
+  async #probeWindows(row: Row, secret: string): Promise<Probe> {
+    const user = localName(row.username);
+    const manager = row.kind === 'password' && user ? await this.#manager(row) : undefined;
+    if (!manager) {
+      (await connect(this.#windowsTarget(row), { username: user ?? row.username, kind: row.kind, secret })).end();
+      return { state: 'ok' };
+    }
+    const answer = await this.#runAsManager(row, manager, { do: 'check', user: user!, old: secret });
+    if (accepted(answer)) return { state: 'ok' };
+    return { state: answer.code === WRONG_PASSWORD ? 'refused' : 'error', message: answer.message };
+  }
+
+  async #changeWindows(row: Row, current: string, next: string, onSend: () => void): Promise<void> {
+    const user = localName(row.username);
+    if (!user) throw new Error('Only local Windows accounts can be rotated.');
+    const manager = await this.#manager(row);
+    let answer;
+    if (manager) {
+      answer = await this.#runAsManager(row, manager, { do: 'reset', user, new: next }, onSend);
+    } else {
+      const client = await connect(this.#windowsTarget(row), { username: user, kind: 'password', secret: current });
+      client.on('error', () => {});
+      try {
+        onSend();
+        answer = await runWindows(client, { do: 'change', user, old: current, new: next });
+      } finally {
+        client.end();
+      }
+    }
+    if (answer.code !== 0) throw new Error(`Windows refused the change: ${answer.message}`);
   }
 
   /** Signs in with the stored secret to see whether it still works. */
@@ -129,11 +195,10 @@ export class Rotator {
       return;
     }
 
+    if (row.type === 'windows') return this.#changeWindows(row, current, next, onSend);
+
     if (!LINUX_USER.test(row.username)) throw new Error('This username cannot be rotated safely.');
-    const manager = await this.#db.one<{ id: string; username: string; kind: Login['kind']; secret: Buffer }>(
-      'SELECT id, username, kind, secret FROM credentials WHERE asset_id = $1 AND is_manager AND id <> $2',
-      [row.asset_id, row.id],
-    );
+    const manager = await this.#manager(row);
     const login: Login = manager
       ? { username: manager.username, kind: manager.kind, secret: this.#open(manager, manager.secret) }
       : { username: row.username, kind: row.kind, secret: current };
@@ -198,7 +263,7 @@ export class Rotator {
 
   async #rotate(id: string, actor: Actor): Promise<{ ok: boolean; error?: string }> {
     const row = await this.#load(id);
-    if (!row.rotatable) throw conflict('This version rotates Linux passwords over SSH and PostgreSQL passwords only.');
+    if (!row.rotatable) throw conflict('Keyridian rotates passwords on Linux and PostgreSQL, and of local accounts on Windows assets where rotation is turned on.');
     const current = this.#open(row, row.secret);
 
     // An earlier rotation stopped half way. Find out which password is live before changing anything.
@@ -216,7 +281,7 @@ export class Rotator {
       }
     }
 
-    const next = generatePassword(row.password_length);
+    const next = generatePassword(row.type === 'windows' ? Math.min(row.password_length, MAX_WINDOWS_PASSWORD) : row.password_length);
     const box = this.#vault.encrypt(next, secretContext(row.id));
     await this.#db.pool.query('UPDATE credentials SET pending_secret = $2 WHERE id = $1', [row.id, box]);
 

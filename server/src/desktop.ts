@@ -313,7 +313,8 @@ export async function openDesktop(
     hostname: target.address,
     port: target.port,
     username: login.username.slice(at + 1),
-    domain: at > 0 ? login.username.slice(0, at) : '',
+    // ".\name" is the usual way to write a local account.
+    domain: at > 0 && !login.username.startsWith('.\\') ? login.username.slice(0, at) : '',
     password: login.secret,
     // The kind the server just chose, never "any": that could fall back to encryption without a certificate.
     security: server.security,

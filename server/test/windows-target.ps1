@@ -27,6 +27,17 @@ Start-Service TermService
 & powershell -ExecutionPolicy Bypass -File "$PSScriptRoot\..\guard\keyridian-guard.ps1" -Install
 if ($LASTEXITCODE) { throw 'Windows Guard was not installed.' }
 
+foreach ($name in 'krself', 'krother', 'krmanager') { New-LocalUser $name -Password (ConvertTo-SecureString $password -AsPlainText -Force) -PasswordNeverExpires | Out-Null }
+Add-LocalGroupMember -SID 'S-1-5-32-545' -Member krself, krother -ErrorAction SilentlyContinue
+Add-LocalGroupMember -SID 'S-1-5-32-555' -Member krother
+Add-LocalGroupMember -SID 'S-1-5-32-544' -Member krmanager
+& powershell -ExecutionPolicy Bypass -File "$PSScriptRoot\..\guard\keyridian-rotation.ps1" -KeyridianAddress 127.0.0.1 -Account krself
+if ($LASTEXITCODE) { throw 'The server was not prepared for rotation.' }
+# So that krother cannot sign in over SSH on any version of Windows, as on Windows Server 2025.
+$config = "$env:ProgramData\ssh\sshd_config"
+Set-Content $config (@('DenyUsers krother') + (Get-Content $config))
+Restart-Service sshd
+
 $folder = "$env:RUNNER_TEMP\guacd"
 wsl --import guacd $folder $Guacd --version 1
 if ($LASTEXITCODE) { throw 'WSL did not take the guacd files.' }

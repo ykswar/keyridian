@@ -9,7 +9,7 @@ import type { Context } from '../context.ts';
 import type { Queryable } from '../db.ts';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { LINUX_USER, ROTATABLE, secretContext } from '../rotation.ts';
-import { fingerprintFor } from '../ssh.ts';
+import { fingerprint, fingerprintFor } from '../ssh.ts';
 import { idParam, isForeignKeyViolation, isUniqueViolation, parse, required, text, uuid } from './validate.ts';
 
 const HOSTNAME = /^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$/i;
@@ -22,6 +22,8 @@ const assetBody = z.object({
   port: z.number().int().min(1).max(65535),
   tlsMode: z.enum(['off', 'require', 'verify']).default('verify'),
   notes: text(500).default(''),
+  /** SSH port for changing Windows passwords. Left out: stays as it is. */
+  rotationPort: z.number().int().min(1).max(65535).nullable().optional(),
 });
 
 const enclaveBody = z.object({ name: required(60), description: text(300).default('') });
@@ -39,6 +41,9 @@ async function placeOf(client: Queryable, b: { enclaveId: string | null; archety
   return { type: archetype.type as string, protocol: archetype.protocol as string, names: { archetype: archetype.name, enclave: enclave ? enclave.name : null } };
 }
 
+/** Other systems change passwords over the port they are opened with. */
+const rotationPortOf = (place: { type: string; protocol: string }, port: number | null | undefined) => (place.type === 'windows' && place.protocol === 'rdp' ? (port ?? null) : null);
+
 /** Vault secrets are sent to whatever server an asset points at, so redirecting an asset that has accounts needs the right to manage those accounts too. */
 async function mayRedirect(client: Queryable, user: User, assetId: string): Promise<void> {
   if (can(user, 'credentials.manage')) return;
@@ -46,6 +51,8 @@ async function mayRedirect(client: Queryable, user: User, assetId: string): Prom
     throw forbidden('This asset has accounts in the vault, so only someone who manages credentials can change where it points.');
   }
 }
+
+const managed = (asset: { protocol: string; type: string }) => asset.protocol === 'ssh' || asset.type === 'windows';
 
 const secretBody = z.string().min(1, 'is required').max(20000);
 
@@ -70,10 +77,13 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
       `SELECT a.*, e.name AS enclave, t.name AS archetype, count(c.id) AS accounts, max(c.last_rotated_at) AS last_rotated_at, coalesce(bool_or(c.rotation_state IN ('failed','uncertain')), false) AS rotation_failed
        FROM assets a JOIN archetypes t ON t.id = a.archetype_id LEFT JOIN enclaves e ON e.id = a.enclave_id LEFT JOIN credentials c ON c.asset_id = a.id GROUP BY a.id, e.id, t.id ORDER BY a.name`,
     );
-    return rows.map(({ host_key, seen_host_key, ...row }) => ({
+    return rows.map(({ host_key, seen_host_key, rotation_key, seen_rotation_key, ...row }) => ({
       ...row,
       hostKey: host_key && fingerprintFor(row.protocol, host_key),
       seenHostKey: seen_host_key && fingerprintFor(row.protocol, seen_host_key),
+      rotationKey: rotation_key && fingerprint(rotation_key),
+      seenRotationKey: seen_rotation_key && fingerprint(seen_rotation_key),
+      rotationKeyState: !row.rotation_port ? 'none' : !rotation_key ? (seen_rotation_key ? 'confirm' : 'unknown') : seen_rotation_key && seen_rotation_key !== rotation_key ? 'changed' : 'confirmed',
       hostKeyState: !['ssh', 'rdp'].includes(row.protocol) ? 'none' : !host_key ? (seen_host_key ? 'confirm' : 'unknown') : seen_host_key && seen_host_key !== host_key ? 'changed' : 'confirmed',
     }));
   });
@@ -88,8 +98,8 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
       .tx(async (client) => {
         const place = await placeOf(client, b);
         const row = await client.query(
-          'INSERT INTO assets (name, type, address, port, protocol, tls_mode, notes, enclave_id, archetype_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',
-          [b.name, place.type, b.address, b.port, place.protocol, b.tlsMode, b.notes, b.enclaveId, b.archetypeId],
+          'INSERT INTO assets (name, type, address, port, protocol, tls_mode, notes, enclave_id, archetype_id, rotation_port) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',
+          [b.name, place.type, b.address, b.port, place.protocol, b.tlsMode, b.notes, b.enclaveId, b.archetypeId, rotationPortOf(place, b.rotationPort)],
         );
         await audit.logIn(client, req.user, 'asset.onboarded', b.name, { address: b.address, port: b.port, ...place.names });
         return row.rows[0].id as string;
@@ -109,14 +119,23 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
         const place = await placeOf(client, b);
         // A new address is a new server until someone confirms its host key.
         const changed = old.address !== b.address || old.port !== b.port || old.protocol !== place.protocol;
-        if (changed || old.tls_mode !== b.tlsMode) await mayRedirect(client, req.user, id);
+        const rotationPort = rotationPortOf(place, b.rotationPort === undefined ? old.rotation_port : b.rotationPort);
+        const rotationMoved = old.rotation_port !== rotationPort || old.address !== b.address;
+        if (changed || rotationMoved || old.tls_mode !== b.tlsMode) await mayRedirect(client, req.user, id);
         await client.query(
           `UPDATE assets SET name=$2, type=$3, address=$4, port=$5, protocol=$6, tls_mode=$7, notes=$8, enclave_id=$10, archetype_id=$11,
              host_key = CASE WHEN $9 THEN NULL ELSE host_key END, seen_host_key = CASE WHEN $9 THEN NULL ELSE seen_host_key END WHERE id = $1`,
           [id, b.name, place.type, b.address, b.port, place.protocol, b.tlsMode, b.notes, changed, b.enclaveId, b.archetypeId],
         );
-        await audit.logIn(client, req.user, 'asset.changed', b.name, { address: b.address, port: b.port, ...place.names, tlsMode: b.tlsMode, hostKeyReset: changed });
-        return changed;
+        if (rotationMoved) {
+          await client.query("UPDATE assets SET rotation_port = $2, rotation_key = NULL, seen_rotation_key = NULL, rotation_link_error = '' WHERE id = $1", [id, rotationPort]);
+        }
+        // Accounts that waited in the vault would all be overdue, and change at once. Their schedule starts now instead.
+        if (!old.rotation_port && rotationPort) {
+          await client.query('UPDATE credentials c SET next_rotation_at = now() + make_interval(days => p.rotation_days) FROM policies p WHERE p.id = c.policy_id AND c.asset_id = $1', [id]);
+        }
+        await audit.logIn(client, req.user, 'asset.changed', b.name, { address: b.address, port: b.port, ...place.names, tlsMode: b.tlsMode, hostKeyReset: changed, rotationPort });
+        return changed || rotationMoved;
       })
       .catch(nameTaken);
     if (moved) await health.checkAsset(id);
@@ -143,11 +162,26 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
     return { ok: true };
   });
 
-  /** The script for Windows servers. It holds nothing secret. */
-  app.get('/api/windows-guard', { config: { access: 'assets.manage' } }, async (_req, reply) => {
-    reply.header('content-type', 'application/octet-stream').header('content-disposition', 'attachment; filename="keyridian-guard.ps1"');
-    return readFile(new URL('../../guard/keyridian-guard.ps1', import.meta.url));
+  app.post('/api/assets/:id/confirm-rotation-key', { config: { access: 'assets.manage' } }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const body = parse(z.object({ fingerprint: required(100) }), req.body);
+    await db.tx(async (client) => {
+      const row = (await client.query('SELECT name, seen_rotation_key FROM assets WHERE id = $1 FOR UPDATE', [id])).rows[0];
+      if (!row?.seen_rotation_key || fingerprint(row.seen_rotation_key) !== body.fingerprint) throw conflict('The host key changed while you were looking. Check it again.');
+      await mayRedirect(client, req.user, id);
+      await client.query('UPDATE assets SET rotation_key = seen_rotation_key WHERE id = $1', [id]);
+      await audit.logIn(client, req.user, 'asset.host_key_confirmed', row.name, { for: 'password rotation', fingerprint: body.fingerprint });
+    });
+    return { ok: true };
   });
+
+  /** Scripts for Windows servers. They hold nothing secret. */
+  for (const name of ['guard', 'rotation']) {
+    app.get(`/api/windows-${name}`, { config: { access: 'assets.manage' } }, async (_req, reply) => {
+      reply.header('content-type', 'application/octet-stream').header('content-disposition', `attachment; filename="keyridian-${name}.ps1"`);
+      return readFile(new URL(`../../guard/keyridian-${name}.ps1`, import.meta.url));
+    });
+  }
 
   /** Once the guard was there, sessions without it end. This is for when it was removed on purpose. */
   app.post('/api/assets/:id/forget-guard', { config: { access: 'assets.manage' } }, async (req) => {
@@ -252,7 +286,7 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
   app.get('/api/credentials', { config: { access: 'assets.view' } }, async () => {
     const rows = await db.rows(
       `SELECT c.id, c.asset_id, c.username, c.kind, c.policy_id, c.is_manager, c.rotation_state, c.rotation_error, c.last_rotated_at, c.next_rotation_at, c.created_at,
-              a.name AS asset, a.type AS asset_type, a.protocol, p.name AS policy, ${ROTATABLE} AS rotatable
+              a.name AS asset, a.type AS asset_type, a.protocol, a.rotation_port, p.name AS policy, ${ROTATABLE} AS rotatable
        FROM credentials c JOIN assets a ON a.id = c.asset_id JOIN policies p ON p.id = c.policy_id ORDER BY a.name, c.username`,
     );
     return rows.map((r) => ({ ...r, rotating: rotator.isRunning(r.id) }));
@@ -274,7 +308,7 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
     if (!asset) throw notFound('Asset');
     if (asset.type === 'linux' && !LINUX_USER.test(b.username)) throw badRequest('This is not a valid Linux username.');
     if (b.kind === 'ssh_key' && asset.protocol !== 'ssh') throw badRequest('SSH keys only work on assets that open with SSH.');
-    if (b.isManager && asset.protocol !== 'ssh') throw badRequest('Only assets that open with SSH use a manager account.');
+    if (b.isManager && !managed(asset)) throw badRequest('Only Linux and Windows assets use a manager account.');
     const secret = checkSecret(b.kind, b.secret);
     const id = crypto.randomUUID();
     await db
@@ -300,10 +334,10 @@ export async function inventoryRoutes(app: FastifyInstance, ctx: Context): Promi
     await db
       .tx(async (client) => {
         const row = (
-          await client.query('SELECT c.*, a.name AS asset, a.protocol FROM credentials c JOIN assets a ON a.id = c.asset_id WHERE c.id = $1 FOR UPDATE OF c', [id])
+          await client.query('SELECT c.*, a.name AS asset, a.protocol, a.type FROM credentials c JOIN assets a ON a.id = c.asset_id WHERE c.id = $1 FOR UPDATE OF c', [id])
         ).rows[0];
         if (!row) throw notFound('Account');
-        if (b.isManager && row.protocol !== 'ssh') throw badRequest('Only assets that open with SSH use a manager account.');
+        if (b.isManager && !managed(row)) throw badRequest('Only Linux and Windows assets use a manager account.');
         await client.query(
           `UPDATE credentials c SET policy_id = p.id, is_manager = $3,
              next_rotation_at = CASE WHEN c.policy_id = p.id THEN c.next_rotation_at ELSE coalesce(c.last_rotated_at, now()) + make_interval(days => p.rotation_days) END

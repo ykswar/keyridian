@@ -11,7 +11,7 @@ import { messageOf } from './errors.ts';
 import type { RecordingStore } from './recorder.ts';
 import { ROTATABLE } from './rotation.ts';
 import { pingGuacd, scanRdp } from './desktop.ts';
-import { fingerprintFor, scanHostKey } from './ssh.ts';
+import { fingerprint, fingerprintFor, scanHostKey } from './ssh.ts';
 
 export type Status = 'ok' | 'slow' | 'down' | 'off';
 interface Result {
@@ -79,8 +79,9 @@ export class Health {
   }
 
   async checkAsset(id: string): Promise<void> {
-    const asset = await this.#db.one('SELECT id, name, address, port, protocol, host_key, seen_host_key FROM assets WHERE id = $1', [id]);
+    const asset = await this.#db.one('SELECT id, name, address, port, protocol, host_key, seen_host_key, rotation_port, rotation_key, seen_rotation_key FROM assets WHERE id = $1', [id]);
     if (!asset) return;
+    if (asset.rotation_port) await this.#checkRotationKey(asset);
     const started = performance.now();
     try {
       let seen: string | null = null;
@@ -98,6 +99,21 @@ export class Health {
       await this.#db.pool.query("UPDATE assets SET reach_state = 'unreachable', reach_error = $2, reach_ms = NULL, reach_checked_at = now() WHERE id = $1", [
         id, messageOf(error).slice(0, 300),
       ]);
+    }
+  }
+
+  async #checkRotationKey(asset: any): Promise<void> {
+    let seen: string;
+    try {
+      seen = await scanHostKey(asset.address, asset.rotation_port);
+    } catch (error) {
+      await this.#db.pool.query('UPDATE assets SET rotation_link_error = $2 WHERE id = $1 AND rotation_port = $3', [asset.id, messageOf(error).slice(0, 300), asset.rotation_port]);
+      return;
+    }
+    // The settings may have changed during the check.
+    await this.#db.pool.query("UPDATE assets SET rotation_link_error = '', seen_rotation_key = $2 WHERE id = $1 AND rotation_port = $3 AND address = $4", [asset.id, seen, asset.rotation_port, asset.address]);
+    if (asset.rotation_key && seen !== asset.rotation_key && seen !== asset.seen_rotation_key) {
+      await this.#audit.log(SYSTEM, 'asset.host_key_changed', asset.name, { for: 'password rotation', confirmed: fingerprint(asset.rotation_key), seen: fingerprint(seen) });
     }
   }
 
