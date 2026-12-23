@@ -56,7 +56,7 @@ interface Live {
   reader: CommandReader | null;
   /** What Windows Guard reports from inside a Windows desktop. Null for a terminal. */
   guard: { watch: GuardWatch; tell: (line: string) => void } | null;
-  /** Input is handled one message at a time, because a line is checked before it runs. */
+  /** Input is handled one message at a time, because a line is checked before it runs. On a desktop, this keeps the log in order. */
   input: Promise<void>;
   waitingInput: number;
   cols: number;
@@ -333,7 +333,7 @@ export class Gateway {
     const rule = this.#rules.find(readingsOf(opened), live.scope, opened.title);
     if (!rule) {
       const entry = watch.entry(opened);
-      if (entry) await this.#logCommand(this.#db.pool, live, entry, 'run', '');
+      if (entry) await this.#inOrder(live, () => this.#logCommand(this.#db.pool, live, entry, 'run', ''));
       return;
     }
     tell(JSON.stringify({ t: 'close', id: opened.id }));
@@ -350,7 +350,14 @@ export class Gateway {
     send(live.owner, { t: 'rule', action: rule.action, rule: rule.name, note: rule.note, what });
     // The guard needs a moment to close it. Otherwise it is still open at the next sign-in.
     if (rule.action === 'terminate') setTimeout(() => void this.end(live.id, `Ended by the command rule "${rule.name}"`), CLOSE_FIRST_MS).unref();
-    await this.#logStopped(live, rule, what);
+    await this.#inOrder(live, () => this.#logStopped(live, rule, what));
+  }
+
+  /** Reports come faster than the database writes, and the log has to keep their order. */
+  #inOrder(live: Live, write: () => Promise<void>): Promise<void> {
+    const written = live.input.then(write);
+    live.input = written.catch(() => {});
+    return written;
   }
 
   #sayLocked(live: Live): void {

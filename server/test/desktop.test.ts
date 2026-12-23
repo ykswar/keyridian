@@ -141,7 +141,7 @@ test('Windows Guard reports what opens, and rules close it, suspend or end the s
   await new Promise((r) => setTimeout(r, 2500));
   await typeLine(socket, 'clear; python3 /usr/local/lib/keyridian-fake-guard.py');
   await until(async () => (await record()).live.guard === 'active', 'guard', 10000);
-  assert.ok((await admin.ok('GET', '/api/assets'))[0].guard_seen_at);
+  await until(async () => (await admin.ok('GET', '/api/assets'))[0].guard_seen_at, 'guard at the asset');
 
   const watcher = admin.socket(`/api/records/${id}/watch`);
   stayAlive(watcher);
