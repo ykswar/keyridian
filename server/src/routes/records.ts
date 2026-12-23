@@ -64,7 +64,7 @@ export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<
       const timeline = new Timeline();
       yield Buffer.from(instruction('sync', 0));
       for await (const { events } of store.frames(id, key)) yield Buffer.from(events.map(([ms, , text]) => timeline.at(ms, text)).join(''));
-      yield Buffer.from(instruction('sync', row.duration_ms));
+      if (row.duration_ms !== null) yield Buffer.from(instruction('sync', row.duration_ms));
     })()));
   });
 

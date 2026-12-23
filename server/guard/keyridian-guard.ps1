@@ -153,7 +153,7 @@ $ControlPanel = '\{(26EE0668-A00A-44D7-9371-BEB064C98683|21EC2020-3AEA-1069-A2DD
 # These start by themselves in the background. They only count once they show a window.
 $Quiet = 'SystemSettings', 'ApplicationFrameHost', 'ShellExperienceHost', 'StartMenuExperienceHost', 'SearchApp', 'SearchHost'
 
-$seen = @{}      # What was reported: key to title.
+$seen = @{}      # What was reported: key to program and title, or to path.
 $processes = @{} # Every process in this session, by number.
 $closing = @{}   # What has to disappear: key to details.
 $connected = $false
@@ -191,8 +191,10 @@ function Look-AtWindows {
   foreach ($w in [KeyridianGuard]::Windows()) {
     if ($w.Process -eq $PID) { continue }
     $key = "w$($w.Handle)"
-    $now[$key] = $w.Title
-    if ($seen[$key] -cne $w.Title) { Report $key (NameOf $w.Process) '' $w.Title $seen.ContainsKey($key) }
+    # The window of a Store app is there before the app is inside it, so a change of program counts too.
+    $program = NameOf $w.Process
+    $now[$key] = "$program|$($w.Title)"
+    if ($seen[$key] -cne $now[$key]) { Report $key $program '' $w.Title ("$($seen[$key])".StartsWith("$program|")) }
   }
   foreach ($w in @($shell.Windows())) {
     try {

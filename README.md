@@ -13,8 +13,8 @@ Privileged access management: a vault for admin accounts, approval before use, r
 | Records | Watch, lock and end live SSH and RDP sessions, replay encrypted recordings, list of the commands typed |
 | Assets | Onboard servers, group them in enclaves (server groups) and archetypes (platforms), check whether they answer, confirm SSH host keys and RDP certificates |
 | Credentials | Encrypted vault for passwords and SSH keys, rotation for Linux and PostgreSQL |
-| Policies | Approvals, longest access, tickets, rotation schedule, who may ask, and command rules that block a command, suspend or end the session |
-| Violation Center | Only the commands that a command rule stopped: who, where, which rule and what happened, with replay, unlock and CSV export |
+| Policies | Approvals, longest access, tickets, rotation schedule, who may ask, and command rules, for Linux and Windows, that block a command or program, suspend or end the session |
+| Violation Center | Only the commands that a command rule stopped, and the Windows programs it closed: who, where, which rule and what happened, with replay, unlock and CSV export |
 | Users & Roles | People, built-in and custom roles, two-step sign-in (TOTP) |
 | Healthcheck | Real checks of every connection between modules, with 24 hours of history |
 | Reporting | Searchable audit log, tamper check, command log, user matrix (who may ask for what), CSV export, usage and rotation reports |
@@ -23,7 +23,6 @@ Privileged access management: a vault for admin accounts, approval before use, r
 ## What does not work yet
 
 - Windows password rotation.
-- Rules for what people do inside a Windows desktop, such as changing network settings. The screen is recorded, but not which commands were typed there.
 - Rotation of SSH keys, network devices and databases other than PostgreSQL.
 - Directory sign-in (LDAP, Active Directory, SSO).
 - Notifications by email or chat.
@@ -55,7 +54,24 @@ Removing old recordings (Configuration) keeps the command log.
 
 RDP runs through [guacd](https://guacamole.apache.org/), a separate container that only the app can reach. The server has to offer NLA or TLS; the old RDP encryption is refused, because it does not prove which server answers. An administrator confirms the certificate once, like an SSH host key. Windows makes a new one about every six months, and then it has to be confirmed again. Clipboard, files, printers and sound are off.
 
-The automated tests use xrdp (TLS). NLA was tried by hand with FreeRDP's own server. It has not been tried with a real Windows server yet.
+The automated tests use xrdp (TLS), and Windows Server 2022 and 2025 (NLA).
+
+## Rules on Windows
+
+RDP carries only a picture, so Keyridian cannot see from outside which program someone opens. For that, a small script runs on the Windows server: Windows Guard ([server/guard/keyridian-guard.ps1](server/guard/keyridian-guard.ps1)). Download it under Assets, and run it once on each server as administrator:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\keyridian-guard.ps1 -Install     # -Uninstall takes it away
+```
+
+It starts at every sign-in, and talks to Keyridian through the RDP connection itself, so no port opens and no password is stored. A rule can look for a program (`regedit`, `mmc *services.msc`), for text in its command line or for text in a window title. Control Panel is recognised in every language as `control`. What a rule forbids is closed, and shows in Violation Center; the programs people open are listed next to the recording.
+
+What it does not do:
+
+- It closes a window right after it opens, usually within a second. It does not prevent the opening.
+- A program that starts and ends within about half a second can be missed, and commands typed inside PowerShell or Command Prompt are not seen. Forbid those programs if that matters.
+- Someone with administrator rights on the server can tamper with it, and a renamed program has another name. A session where the guard stops answering is ended, once the guard was seen on that server.
+- For a hard limit, also use Windows itself: Group Policy ("Prohibit access to Control Panel and PC settings") or AppLocker.
 
 ## Development
 

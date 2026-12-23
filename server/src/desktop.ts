@@ -262,7 +262,7 @@ function talk(guacd: { host: string; port: number }, target: string, screen: Scr
       try {
         text = framer.push(decoder.write(chunk), (elements) => {
           if (elements[0] === 'error') {
-            failure = FAILURES[elements[2]] ?? 'The server refused or dropped the connection. The stored password may be wrong, or the account may not sign in remotely';
+            failure = FAILURES[elements[2]] ?? (open ? 'The connection to the server was lost' : 'The server refused or dropped the connection. The stored password may be wrong, or the account may not sign in remotely');
             // guacd waits for the browser to hang up first.
             socket.end();
           }

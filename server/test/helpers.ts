@@ -146,7 +146,8 @@ export const stayAlive = (socket: Socket) => {
     framer.push(socket.output.slice(at), (e) => e[0] === 'sync' && socket.type(instruction('sync', e[1])));
     at = socket.output.length;
   }, 50);
-  socket.ws.on('close', () => clearInterval(timer));
+  const nop = setInterval(() => socket.type(instruction('nop')), 5000);
+  socket.ws.on('close', () => (clearInterval(timer), clearInterval(nop)));
 };
 
 export async function until<T>(check: () => T | Promise<T>, what: string, ms = 12000): Promise<NonNullable<T>> {

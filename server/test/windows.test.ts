@@ -54,6 +54,7 @@ const record = async (id: string) => (await admin.ok('GET', '/api/records')).fin
 const log = (id: string): Promise<any[]> => admin.ok('GET', `/api/records/${id}/commands`);
 const keep = async (id: string, name: string) => {
   await until(async () => (await record(id)).ended_at, 'saved record');
+  console.log(name, (await log(id)).map((c) => `${c.offset_ms} ${c.outcome} ${c.rule} ${c.command}`));
   if (!process.env.TEST_RECORDING) return;
   mkdirSync(process.env.TEST_RECORDING, { recursive: true });
   writeFileSync(`${process.env.TEST_RECORDING}/${name}.guac`, (await admin.call('GET', `/api/records/${id}/desktop`)).body);
@@ -72,7 +73,7 @@ test('rules hold on a real Windows desktop', { skip, timeout: 600_000 }, async (
   const rule = (name: string, action: string, patterns: string[], kind = 'command') => admin.ok('POST', '/api/command-rules', { name, action, patterns, kind, platform: 'windows' });
   await rule('No Control Panel', 'block', ['control', '*.cpl']);
   await rule('No Settings', 'block', ['SystemSettings']);
-  await rule('No plans', 'block', ['secret plan'], 'window');
+  await rule('No Web folder', 'block', ['web'], 'window');
   await rule('No registry', 'suspend', ['regedit']);
   await rule('No shell', 'terminate', ['cmd']);
 
@@ -111,6 +112,11 @@ test('rules hold on a real Windows desktop', { skip, timeout: 600_000 }, async (
     await stopped('No Settings');
     await pause(4000);
     assert.equal((await record(id)).live.locked, false);
+  });
+  await t.test('a window is closed because of its title', async () => {
+    await run(socket, 'C:\\Windows\\Web');
+    await stopped('No Web folder');
+    await pause(4000);
   });
   await t.test('nothing that was closed is still open, and nothing was stuck', async () => {
     assert.ok(!(await log(id)).some((c) => c.command === '(could not be closed)'));
