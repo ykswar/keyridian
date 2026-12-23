@@ -1,5 +1,6 @@
 // Runs against real servers: see targets.sh for the SSH accounts.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
 import { addPerson, adminQuery, pgTarget, startServer, until } from './helpers.ts';
@@ -270,6 +271,83 @@ test('direct access of an administrator is recorded, follows the rules and ends 
   await server.ctx.access.expireDue();
   assert.equal((await admin.ok('GET', `/api/requests/${request}`)).status, 'finished');
   await admin.ok('DELETE', `/api/command-rules/${rule}`);
+});
+
+test('files go up and down in an SSH session, within the policy, and are logged', async () => {
+  const allow = (on: boolean) => server.ctx.db.pool.query('UPDATE policies SET allow_files = $1', [on]);
+  await allow(false);
+  const closed = await openShell(await approved(accounts.krapp));
+  assert.equal(closed.socket.ready!.files, null);
+  assert.equal((await user.upload(closed.id, '', 'no.txt', 'x')).status, 403);
+  closed.socket.ws.close();
+
+  // An administrator does not depend on the policy.
+  const { id: direct } = await admin.ok('POST', '/api/requests/direct', { credentialId: accounts.krself, mode: 'session' });
+  const own = admin.socket(`/api/terminal?request=${direct}`);
+  await until(() => own.ready ?? own.ended, 'shell');
+  assert.equal(own.ready!.files, 'server');
+  assert.ok(Array.isArray((await admin.files(own.ready!.id)).entries));
+  own.ws.close();
+
+  await allow(true);
+  const { socket, id } = await openShell(await approved(accounts.krapp));
+  assert.equal(socket.ready!.files, 'server');
+  const home = (await user.files(id)).path;
+  const name = `up ${Date.now()} é.bin`;
+  const data = Buffer.alloc(3_000_000, 'keyridian ');
+  const sent = await user.upload(id, home, name, data);
+  assert.deepEqual([sent.status, sent.body.bytes, sent.body.path], [200, data.length, `${home}/${name}`]);
+  assert.equal((await user.files(id)).entries.find((e: any) => e.name === name).size, data.length);
+  assert.equal((await user.upload(id, home, name, 'short')).body.code, 'exists');
+  assert.equal((await user.upload(id, home, name, 'short', true)).status, 200);
+  const back = await user.download(id, `${home}/${name}`);
+  assert.deepEqual([back.status, back.body], [200, 'short']);
+  assert.equal((await user.upload(id, home, 'empty', '', true)).status, 200);
+  assert.equal((await user.download(id, `${home}/empty`)).body, '');
+
+  assert.equal((await user.upload(id, '/etc', 'keyridian-test', 'x')).status, 403);
+  assert.equal((await user.upload(id, home, '../up.txt', 'x')).status, 400);
+  assert.equal((await user.download(id, '/etc/shadow')).status, 403);
+  assert.equal((await user.download(id, home)).status, 400);
+  // A session belongs to one person, also for someone who may open any account.
+  assert.equal((await admin.call('GET', `/api/sessions/${id}/files`)).status, 404);
+
+  const settings = await admin.ok('GET', '/api/settings');
+  await admin.ok('PUT', '/api/settings', { ...settings, maxFileMb: 1 });
+  assert.equal((await user.upload(id, home, 'large.bin', data)).status, 413);
+  assert.ok(!(await user.files(id)).entries.some((e: any) => e.name === 'large.bin'));
+  await admin.ok('PUT', '/api/settings', settings);
+
+  await admin.ok('POST', `/api/records/${id}/lock`, { locked: true });
+  assert.equal((await user.upload(id, home, 'locked.txt', 'x')).status, 409);
+  assert.equal((await user.download(id, `${home}/${name}`)).status, 409);
+  await admin.ok('POST', `/api/records/${id}/lock`, { locked: false });
+
+  // An upload that is under way stops with the session, and leaves nothing behind.
+  let stopped!: () => void;
+  const slow = fetch(`http://${server.base}/api/sessions/${id}/files/content?folder=&name=half.bin`, {
+    method: 'PUT', duplex: 'half', headers: { cookie: user.cookie, 'x-forwarded-for': user.ip, 'x-keyridian': '1', 'content-type': 'application/octet-stream' },
+    body: new ReadableStream({ start(c) { c.enqueue(Buffer.alloc(1000)); stopped = () => c.close(); } }),
+  } as any).then((r) => r.status, () => 0);
+  await until(async () => (await user.files(id)).entries.some((e: any) => e.name === 'half.bin'), 'the start of an upload');
+  await admin.ok('POST', `/api/records/${id}/lock`, { locked: true });
+  await until(async () => (await server.ctx.db.rows("SELECT 1 FROM session_files WHERE path LIKE '%half.bin' AND status = 'failed'")).length, 'the end of that upload');
+  stopped();
+  assert.notEqual(await slow, 200);
+  await admin.ok('POST', `/api/records/${id}/lock`, { locked: false });
+  assert.ok(!(await user.files(id)).entries.some((e: any) => e.name === 'half.bin'));
+
+  socket.type('rm -f up* empty; exit\n');
+  await until(() => socket.ended, 'end');
+  assert.equal((await user.call('GET', `/api/sessions/${id}/files`)).status, 404);
+  const now = Date.now();
+  const report = await admin.ok('GET', `/api/reports/files?${new URLSearchParams({ from: new Date(now - 3_600_000).toISOString(), to: new Date(now + 60_000).toISOString(), enclave: '' })}`);
+  const [last, first] = [report.find((f: any) => f.direction === 'download' && f.path.endsWith(name)), report.findLast((f: any) => f.path.endsWith(name))];
+  assert.deepEqual([first.direction, first.status, Number(first.bytes), first.sha256], ['upload', 'done', data.length, createHash('sha256').update(data).digest('hex')]);
+  assert.deepEqual([last.person, last.status, Number(last.bytes)], ['dimas person', 'done', 5]);
+  const audit = (await admin.ok('GET', '/api/audit?group=file')).map((e: any) => e.action);
+  for (const action of ['file.uploaded', 'file.downloaded', 'file.failed']) assert.ok(audit.includes(action), action);
+  await allow(false);
 });
 
 test('revoking, expiry and blocking a person cut a live session', async () => {

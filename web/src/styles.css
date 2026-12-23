@@ -4,7 +4,7 @@
   --acc: #6f4bd8; --hov: #5534b4; --on: #ffffff; --term: #13111c; --tt: #e2e2e8; --bar: #807d8d; --bad: #b0202c; --warn: #7f5b00;
   --due: #dba600; --fail: #c4203a; --dot: #d02f3c; --mark: #6f4bd8;
 }
-:root[data-mode='dark'] {
+:root[data-mode='dark'], .stage {
   color-scheme: dark;
   --bg: #121118; --surf: #1b1a23; --line: #34323f; --border: #84819a; --muted: #aeabc0; --soft: #d5d3e0; --ink: #f2f1f8;
   --acc: #a68cf5; --hov: #c3b2fa; --on: #170a3d; --term: #0b0a10; --tt: #dedee4; --bar: #8d8a9d; --bad: #ff9a94; --warn: #f2c95c;
@@ -115,7 +115,6 @@ dialog::backdrop { background: rgb(8 6 16 / 0.6); }
 
 /* Sessions */
 .term-box { background: var(--term); padding: 12px; height: 416px; }
-.term-box.tall { height: calc(100vh - 250px); min-height: 320px; }
 .term-box > div { height: 100%; overflow: auto; }
 .session-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 10px; }
 .session-card { text-align: left; border: 0; box-shadow: inset 0 0 0 1px var(--line); background: var(--surf); color: var(--ink); border-radius: 8px; padding: 12px 14px; cursor: pointer; display: grid; }
@@ -167,8 +166,6 @@ dl.facts dd { margin: 0; }
 .matrix td button:hover { border-color: var(--acc); }
 
 .desktop { background: var(--term); height: min(620px, 60vh); display: grid; place-items: center; overflow: hidden; }
-.desktop.tall { height: calc(100vh - 250px); min-height: 320px; }
-.desktop.tall:focus { outline: 2px solid var(--acc); outline-offset: 2px; }
 
 /* Reports on paper: black on white, without the parts that only work on a screen */
 .print-only { display: none; }
@@ -183,4 +180,28 @@ dl.facts dd { margin: 0; }
   .log { min-width: 0 !important; font-size: 11px; }
   .log tr { break-inside: avoid; }
   .log .link { color: inherit; text-decoration: none; }
+}
+
+/* A session in its own tab. It is dark in both modes, like the screens it shows. */
+.stage { position: fixed; inset: 0; background: var(--term); color: var(--ink); overflow: hidden; }
+.stage > .desktop, .stage > .term-box { height: 100%; }
+.stage > .term-box { padding: 6px; }
+.stage > .desktop:focus-visible { outline: 0; }
+.stage-bar { position: absolute; top: 0; left: 50%; transform: translateX(-50%); z-index: 3; max-width: 100%; }
+.stage-bar[data-open='true'] { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 12px; width: max-content; padding: 8px 14px; background: var(--surf); border-radius: 0 0 8px 8px; box-shadow: 0 0 0 1px var(--line); }
+.stage-bar h1 { font-size: 15px; overflow-wrap: anywhere; }
+.stage-pill { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 56px; height: 16px; padding: 0 10px; border: 0; border-radius: 0 0 8px 8px; background: var(--surf); color: var(--warn); font-size: 12px; line-height: 16px; cursor: pointer; box-shadow: 0 0 0 1px var(--line); }
+.stage-notes { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 2; width: min(640px, calc(100% - 32px)); display: grid; gap: 8px; }
+.stage-notes .notice { background: var(--surf); }
+.stage-end { position: absolute; inset: 0; margin: auto; z-index: 5; width: min(420px, calc(100% - 32px)); height: fit-content; padding: 24px; background: var(--surf); border-radius: 8px; box-shadow: 0 0 0 1px var(--line); display: grid; gap: 12px; justify-items: start; }
+.stage-drop { position: absolute; inset: 12px; z-index: 6; display: grid; place-items: center; border: 2px dashed var(--acc); border-radius: 8px; background: rgb(11 10 16 / .8); font-size: 20px; font-weight: 600; pointer-events: none; }
+.files { position: absolute; top: 0; right: 0; bottom: 0; z-index: 4; width: min(400px, 100%); padding: 16px; background: var(--surf); box-shadow: 0 0 0 1px var(--line); display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+.files ul { list-style: none; margin: 0; padding: 0; }
+.files li { padding: 8px 0; border-top: 1px solid var(--line); }
+.listing li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.file-name { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.listing .file-name > span { display: block; }
+.uploads progress { width: 100%; accent-color: var(--acc); }
+@media (min-width: 1100px) {
+  .stage[data-files='true'] :is(.stage-bar, .stage-notes) { left: calc(50% - 200px); max-width: calc(100% - 400px); }
 }

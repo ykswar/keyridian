@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { FastifyBaseLogger } from 'fastify';
 import type { WebSocket } from 'ws';
@@ -14,6 +16,8 @@ import type { Db, Queryable } from './db.ts';
 import { clampScreen, filterInput, joinDesktop, openDesktop, openScreen } from './desktop.ts';
 import type { Desktop, Screen } from './desktop.ts';
 import { conflict, forbidden, HttpError, messageOf, notFound } from './errors.ts';
+import { DriveFiles, SftpFiles } from './files.ts';
+import type { Files } from './files.ts';
 import type { Recorder, RecordingStore } from './recorder.ts';
 import { secretContext } from './rotation.ts';
 import type { SettingsStore } from './settings.ts';
@@ -25,6 +29,9 @@ const BACKLOG_CHARS = 200_000;
 const HIGH_WATER = 1024 * 1024;
 const MAX_WAITING_INPUT = 1024 * 1024;
 const CLOSE_FIRST_MS = 1000;
+const MAX_TRANSFERS = 5;
+/** How many files of the largest size fit in the drive of a desktop session. */
+const DRIVE_FILES = 5;
 
 /** What people can open a session on. */
 export const SESSION_PROTOCOLS = ['ssh', 'rdp', 'web'];
@@ -64,6 +71,11 @@ interface Live {
   guard: { watch: GuardWatch; tell: (line: string) => void } | null;
   /** The browser of a session on a web application. */
   web: { browser: Browser; log: PageLog; stopped: PageLog; signingIn: boolean } | null;
+  /** Null when the policy does not allow files, or the session has none. */
+  files: Files | null;
+  /** The folder that a Windows desktop sees as a drive. */
+  drive: DriveFiles | null;
+  transfers: Set<AbortController>;
   /** Input is handled one message at a time, because a line is checked before it runs. On a desktop, this keeps the log in order. */
   input: Promise<void>;
   waitingInput: number;
@@ -75,6 +87,17 @@ interface Live {
   /** Each watcher with the console login it belongs to. */
   watchers: Map<WebSocket, string>;
   ending: Promise<void> | null;
+}
+
+/** What someone needs to move files in their own live session. */
+export interface FileDesk {
+  session: string;
+  label: string;
+  actor: Actor;
+  elapsed: number;
+  files: Files;
+  /** Announces a transfer. The signal says that it has to stop. */
+  transfer(): { signal: AbortSignal; touch: () => void; done: () => void };
 }
 
 const send = (socket: WebSocket, message: object) => {
@@ -100,8 +123,9 @@ export class Gateway {
   #rules: CommandRules;
   #guacd: Config['guacd'];
   #browser: Config['browser'];
+  #exchange: Config['exchange'];
 
-  constructor(deps: { rules: CommandRules; guacd: Config['guacd']; browser: Config['browser']; db: Db; vault: Vault; audit: Audit; store: RecordingStore; settings: SettingsStore; log: FastifyBaseLogger }) {
+  constructor(deps: { rules: CommandRules; guacd: Config['guacd']; browser: Config['browser']; exchange: Config['exchange']; db: Db; vault: Vault; audit: Audit; store: RecordingStore; settings: SettingsStore; log: FastifyBaseLogger }) {
     this.#db = deps.db;
     this.#vault = deps.vault;
     this.#audit = deps.audit;
@@ -111,6 +135,7 @@ export class Gateway {
     this.#rules = deps.rules;
     this.#guacd = deps.guacd;
     this.#browser = deps.browser;
+    this.#exchange = deps.exchange;
   }
 
   state(id: string): { locked: boolean; lockedBy: string; expiresAt: Date; guard: GuardState | null } | null {
@@ -121,8 +146,8 @@ export class Gateway {
   async #grant(requestId: string, userId: string) {
     const grant = await this.#db.one(
       `SELECT r.id, r.expires_at, r.credential_id, c.username, c.kind, c.secret, a.name AS asset_name, a.address, a.port, a.protocol, a.host_key, a.type, a.enclave_id, a.archetype_id, a.id AS asset_id, a.guard_seen_at,
-              a.web_url, a.web_hosts, a.web_user_field, a.web_password_field, a.web_submit_button
-       FROM requests r JOIN credentials c ON c.id = r.credential_id JOIN assets a ON a.id = c.asset_id
+              a.web_url, a.web_hosts, a.web_user_field, a.web_password_field, a.web_submit_button, r.direct OR p.allow_files AS files
+       FROM requests r JOIN credentials c ON c.id = r.credential_id JOIN assets a ON a.id = c.asset_id JOIN policies p ON p.id = c.policy_id
        WHERE r.id = $1 AND r.requester_id = $2 AND r.mode = 'session' AND r.status = 'approved' AND r.expires_at > now() AND ${STILL_ALLOWED}`,
       [requestId, userId],
     );
@@ -149,6 +174,7 @@ export class Gateway {
     let onGuard = (line: string): void => void earlyGuard.push(line);
     let onGone = (reason: string): void => void (gone = reason);
     let recorder: Recorder | undefined;
+    let drive: DriveFiles | null = null;
     let id: string | undefined;
     const label = `${grant.username} on ${grant.asset_name}`;
     const actor: Actor = { id: user.id, name: user.name, ip: user.ip };
@@ -156,10 +182,18 @@ export class Gateway {
       const secret = this.#vault.decrypt(grant.secret, secretContext(grant.credential_id)).toString();
       let desktop: Desktop | null = null;
       let browser: Browser | null = null;
+      let files: Files | null = null;
       // The browser opens nothing before signIn(), so there is a session by the time it asks.
       const inBrowser = (handle: (live: Live) => void) => void (id && this.#live.has(id) && handle(this.#live.get(id)!));
       if (grant.protocol === 'rdp') {
-        desktop = await openDesktop(guacd!, grant, { username: grant.username, secret }, size, { onData: (text) => onOutput(text), onClose: (reason) => onGone(reason), onGuard: (line) => onGuard(line) });
+        const folder = randomUUID();
+        if (grant.files && this.#exchange) {
+          files = drive = await DriveFiles.create(this.#exchange, folder).catch((error) => {
+            this.#log.error({ err: error }, 'the folder for files could not be made, so this session has none');
+            return null;
+          });
+        }
+        desktop = await openDesktop(guacd!, grant, { username: grant.username, secret }, size, drive && posix.join(this.#exchange!.guacd, folder), { onData: (text) => onOutput(text), onClose: (reason) => onGone(reason), onGuard: (line) => onGuard(line) });
         link = { ...desktop, resize: () => {} };
       } else if (grant.protocol === 'web') {
         const opened = (browser = await openBrowser(this.#browser!, grant, { username: grant.username, secret }, size, {
@@ -175,6 +209,7 @@ export class Gateway {
         link = { ...screen, resize: () => {}, close: () => (screen.close(), opened.close()) };
       } else {
         const ssh = await connect(grant, { username: grant.username, kind: grant.kind, secret });
+        if (grant.files) files = new SftpFiles(ssh);
         ssh.on('error', (error) => this.#log.warn({ err: error, session: id }, 'ssh error'));
         try {
           link = await this.#terminal(ssh, size, (text) => onOutput(text), (reason) => onGone(reason));
@@ -220,6 +255,9 @@ export class Gateway {
         reader: desktop ? null : new CommandReader(size.cols, size.rows),
         guard: desktop && grant.type === 'windows' ? { watch: new GuardWatch(!!grant.guard_seen_at), tell: desktop.tell } : null,
         web: browser && { browser, log: new PageLog(), stopped: new PageLog(), signingIn: true },
+        files,
+        drive,
+        transfers: new Set(),
         input: Promise.resolve(),
         waitingInput: 0,
         backlog: '',
@@ -236,6 +274,7 @@ export class Gateway {
       else browser?.signIn();
     } catch (error) {
       link?.close();
+      if (!id || !this.#live.has(id)) await (drive as DriveFiles | null)?.remove().catch(() => {});
       if (id && !this.#live.has(id)) {
         await recorder?.stop().catch(() => {});
         await this.#db.pool.query("UPDATE sessions SET ended_at = now(), end_reason = 'Could not start', recording_state = 'partial' WHERE id = $1", [id]);
@@ -444,6 +483,7 @@ export class Gateway {
   }
 
   #sayLocked(live: Live): void {
+    if (live.locked) for (const transfer of live.transfers) transfer.abort();
     for (const socket of [live.owner, ...live.watchers.keys()]) send(socket, { t: 'lock', v: live.locked, by: live.lockedBy });
   }
 
@@ -451,7 +491,7 @@ export class Gateway {
   #wire(live: Live): (text: string) => void {
     const { link, owner, recorder, reader } = live;
     if (reader) recorder.add('r', `${live.cols}x${live.rows}`);
-    send(owner, { t: 'ready', id: live.id, expiresAt: live.expiresAt });
+    send(owner, { t: 'ready', id: live.id, expiresAt: live.expiresAt, files: live.drive ? 'drive' : live.files ? 'server' : null });
 
     const behind = () => Math.max(owner.bufferedAmount, reader?.waiting ?? 0);
     let paused = false;
@@ -550,6 +590,27 @@ export class Gateway {
     });
   }
 
+  /** Lets someone at the files of their own session, as long as they may type in it. */
+  files(id: string, userId: string): FileDesk {
+    const live = this.#live.get(id);
+    if (!live || live.ending || live.userId !== userId || live.expiresAt.getTime() <= Date.now()) throw notFound('Live session');
+    if (!live.files) throw forbidden('This session has no file transfer. The policy of the account decides that.');
+    if (live.locked) throw conflict('This session is locked, so files stay where they are.');
+    const touch = () => void (live.lastInput = Date.now());
+    return {
+      session: live.id, label: live.label, actor: live.actor, elapsed: live.recorder.elapsed, files: live.files,
+      transfer: () => {
+        // Time may have passed since the check above.
+        if (live.ending || live.locked) throw conflict('This session is locked or over.');
+        if (live.transfers.size >= MAX_TRANSFERS) throw conflict(`At most ${MAX_TRANSFERS} files can move at the same time.`);
+        const stop = new AbortController();
+        live.transfers.add(stop);
+        touch();
+        return { signal: stop.signal, touch, done: () => void live.transfers.delete(stop) };
+      },
+    };
+  }
+
   async setLocked(id: string, locked: boolean, actor: Actor): Promise<void> {
     const live = this.#live.get(id);
     if (!live || live.ending) throw notFound('Live session');
@@ -570,6 +631,7 @@ export class Gateway {
   async #finish(live: Live, reason: string, by?: Actor): Promise<void> {
     // Cut the connection before anything that can fail or wait.
     live.link.close();
+    for (const transfer of live.transfers) transfer.abort();
     for (const socket of [live.owner, ...live.watchers.keys()]) {
       send(socket, { t: 'end', reason });
       socket.close(1000);
@@ -595,6 +657,8 @@ export class Gateway {
     } finally {
       live.reader?.dispose();
       this.#live.delete(live.id);
+      // guacd may still be writing for a moment. What it leaves goes at the next start.
+      setTimeout(() => void live.drive?.remove().catch((error) => this.#log.error({ err: error, session: live.id }, 'files of a session were not removed')), CLOSE_FIRST_MS);
     }
   }
 
@@ -612,6 +676,7 @@ export class Gateway {
     if (!this.#live.size) return;
     const now = Date.now();
     const idleMs = this.#settings.current.sessionIdleMinutes * 60_000;
+    const driveLimit = this.#settings.current.maxFileMb * DRIVE_FILES * 1024 * 1024;
     const live = [...this.#live.values()];
     const valid = new Set(
       (
@@ -629,6 +694,7 @@ export class Gateway {
       else if (!logins.has(l.loginHash)) void this.end(l.id, 'The console login ended');
       else if (l.guard?.watch.lost(now)) void this.end(l.id, 'Windows Guard does not answer from this server');
       else if (now - l.lastInput > idleMs) void this.end(l.id, 'No activity');
+      else if (l.drive && (await l.drive.size(driveLimit)) > driveLimit) void this.end(l.id, 'Too many files were put in the drive of this session');
     }
   }
 }

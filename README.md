@@ -17,8 +17,8 @@ Privileged access management: a vault for admin accounts, approval before use fo
 | Violation Center | Only the commands that a command rule stopped, and the Windows programs it closed: who, where, which rule and what happened, with replay, unlock and CSV export |
 | Users & Roles | People, built-in and custom roles, two-step sign-in (TOTP) |
 | Healthcheck | Real checks of every connection between modules, with 24 hours of history |
-| Reporting | Reports over a period you choose, per enclave: password rotation (done, failed or not done, and why), all users with what they can reach, access to targets, violations, usage. Also the user matrix, activity log, audit log and tamper check. CSV export and printing to PDF |
-| Configuration | Sign-in rules, session limits, recording retention |
+| Reporting | Reports over a period you choose, per enclave: password rotation (done, failed or not done, and why), all users with what they can reach, access to targets, files moved, violations, usage. Also the user matrix, activity log, audit log and tamper check. CSV export and printing to PDF |
+| Configuration | Sign-in rules, session limits, largest file, recording retention |
 
 ## What does not work yet
 
@@ -63,9 +63,20 @@ Removing old recordings (Configuration) keeps the command log.
 
 ## RDP sessions
 
-RDP runs through [guacd](https://guacamole.apache.org/), a separate container that only the app can reach. The server has to offer NLA or TLS; the old RDP encryption is refused, because it does not prove which server answers. An administrator confirms the certificate once, like an SSH host key. Windows makes a new one about every six months, and then it has to be confirmed again. Clipboard, files, printers and sound are off.
+RDP runs through [guacd](https://guacamole.apache.org/), a separate container that only the app can reach. The server has to offer NLA or TLS; the old RDP encryption is refused, because it does not prove which server answers. An administrator confirms the certificate once, like an SSH host key. Windows makes a new one about every six months, and then it has to be confirmed again. Clipboard, printers and sound are off. Files are described below.
 
 The automated tests use xrdp (TLS), and Windows Server 2022 and 2025 (NLA).
+
+## Files
+
+During an SSH or RDP session, **Files** in the bar at the top uploads and downloads files. Dropping them on the screen works too. Administrators can always do this in the sessions they open directly. For everyone else, the policy of the account has to allow it ("People may upload and download files"), and that is off at first.
+
+- **Linux**: files go over SFTP on the same SSH connection, so with the rights of the account. The server has to offer SFTP, as OpenSSH does by itself.
+- **Windows**: the desktop shows a drive, "Files on Keyridian", under This PC. Uploads appear there, and what someone copies into it can be downloaded in the browser. The drive is emptied when the session ends. A group policy of Windows can forbid such drives ("Do not allow drive redirection").
+- Every upload and download is written down with its size and SHA-256 (Reporting, **Files**), also when it was broken off. A copy that someone makes within the server, or into the drive, is only in the recording.
+- A locked session moves no files, and one that is under way stops.
+- The largest file is set in Configuration (1 GB unless changed). An RDP session whose drive holds more than five times that ends.
+- Files are not scanned for viruses, and command rules do not look at them.
 
 ## Web applications
 

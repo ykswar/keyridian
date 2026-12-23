@@ -17,6 +17,8 @@ export interface Config {
   guacd: { host: string; port: number } | null;
   /** Where the service listens that opens browsers. Without it there are no sessions on web applications. */
   browser: { host: string; port: number } | null;
+  /** A folder that guacd sees too, for files in RDP sessions. Without it those have no file transfer. */
+  exchange: { dir: string; guacd: string } | null;
 }
 
 /** Reads NAME, or the file named by NAME_FILE (how Docker secrets arrive). */
@@ -63,5 +65,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logLevel: env.LOG_LEVEL ?? 'info',
     guacd: service(env.KEYRIDIAN_GUACD, 4822),
     browser: service(env.KEYRIDIAN_BROWSER, 4823),
+    exchange: env.KEYRIDIAN_EXCHANGE_DIR ? { dir: resolve(env.KEYRIDIAN_EXCHANGE_DIR), guacd: env.KEYRIDIAN_GUACD_EXCHANGE_DIR ?? resolve(env.KEYRIDIAN_EXCHANGE_DIR) } : null,
   };
 }

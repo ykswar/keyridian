@@ -1,7 +1,7 @@
 // A real Windows Server with Windows Guard, prepared by windows-target.ps1. Runs when TEST_WINDOWS_PASSWORD is set.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 import { instruction } from '../src/desktop.ts';
 import { addPerson, startServer, stayAlive, until } from './helpers.ts';
@@ -70,6 +70,7 @@ test('rules hold on a real Windows desktop', { skip, timeout: 600_000 }, async (
   const asset = await until(async () => (await admin.ok('GET', '/api/assets')).find((a: any) => a.seenHostKey), 'certificate', 30_000);
   await admin.ok('POST', `/api/assets/${assetId}/confirm-host-key`, { fingerprint: asset.seenHostKey });
   account = (await admin.ok('POST', '/api/credentials', { assetId, username: 'krwin', kind: 'password', secret: password, policyId })).id;
+  await server.ctx.db.pool.query('UPDATE policies SET allow_files = true');
   const rule = (name: string, action: string, patterns: string[], kind = 'command') => admin.ok('POST', '/api/command-rules', { name, action, patterns, kind, platform: 'windows' });
   await rule('No Control Panel', 'block', ['control', '*.cpl']);
   await rule('No Settings', 'block', ['SystemSettings']);
@@ -87,6 +88,28 @@ test('rules hold on a real Windows desktop', { skip, timeout: 600_000 }, async (
     await until(async () => (await log(id)).some((c) => c.outcome === 'run' && /notepad/i.test(c.command)), 'notepad in the log', 20_000);
     await pause(2000);
     assert.ok(running('notepad.exe'));
+  });
+  await t.test('files go to Windows and back through the drive', async () => {
+    const folder = 'C:\\Users\\Public\\krfiles';
+    mkdirSync(folder, { recursive: true });
+    execFileSync('icacls', [folder, '/grant', 'krwin:(OI)(CI)F']);
+    assert.equal((await user.upload(id, '/', 'hello.txt', 'from the browser')).status, 200);
+    const arrived = () => existsSync(`${folder}\\hello.txt`) && readFileSync(`${folder}\\hello.txt`, 'utf8') === 'from the browser';
+    // Windows may know the drive by its full name or by its short one.
+    let drive = '';
+    for (const name of ['files', 'guacfs']) {
+      drive = `\\\\tsclient\\${name}\\`;
+      await run(socket, `xcopy /y ${drive}hello.txt ${folder}\\`);
+      if (await until(arrived, 'the upload on Windows', 15_000).catch(() => false)) break;
+    }
+    assert.ok(arrived());
+    console.log('drive', drive);
+    await pause(2000);
+    writeFileSync(`${folder}\\back.txt`, 'from Windows');
+    await run(socket, `xcopy /y ${folder}\\back.txt ${drive}`);
+    await until(async () => (await user.files(id)).entries.some((e: any) => e.name === 'back.txt' && e.size === 12), 'the copy in the drive', 30_000);
+    assert.equal((await user.download(id, '/back.txt')).body, 'from Windows');
+    await pause(2000);
   });
   await t.test('Control Panel is closed', async () => {
     await run(socket, 'control');

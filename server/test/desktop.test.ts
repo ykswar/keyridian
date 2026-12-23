@@ -1,6 +1,6 @@
 // Pure parts always run. The rest needs guacd and the RDP server of rdp-target.sh, and runs when TEST_GUACD is set.
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { filterInput, Framer, instruction } from '../src/desktop.ts';
 import { addPerson, startServer, stayAlive, until } from './helpers.ts';
@@ -118,6 +118,43 @@ test('a desktop session works, is watched, locked, recorded and replayed', { ski
   assert.ok(!replay.body.includes('Desk-start-1'));
   assert.equal((await admin.call('GET', `/api/records/${id}/replay`)).status, 409);
   assert.equal((await admin.ok('GET', '/api/audit?group=session')).filter((e: any) => e.action === 'session.replayed').length, 1);
+});
+
+test('a desktop sees uploads as a drive, and what is copied there can be downloaded', { skip }, async () => {
+  const copy = `${MARK}-file`;
+  rmSync(copy, { force: true });
+  const off = await open(account);
+  stayAlive(off);
+  await until(() => off.ready || off.ended, 'desktop');
+  assert.equal(off.ready!.files, null);
+  await admin.ok('POST', `/api/records/${off.ready!.id}/end`);
+  await until(() => off.ended, 'end');
+
+  await server.ctx.db.pool.query('UPDATE policies SET allow_files = true');
+  const socket = await open(account);
+  stayAlive(socket);
+  await until(() => socket.ready || socket.ended, 'desktop');
+  const { id, files } = socket.ready!;
+  assert.equal(files, 'drive');
+  assert.equal((await user.upload(id, '/', 'hello.txt', 'from the browser')).status, 200);
+  assert.equal((await user.upload(id, '/', 'a:b', 'x')).status, 400);
+  assert.equal((await user.call('GET', `/api/sessions/${id}/files?path=../..`)).body.path, '/');
+  assert.equal((await user.download(id, '/../../etc/passwd')).status, 404);
+  await until(() => socket.output.includes('4.sync') && socket.output.length > 5000, 'picture', 20000);
+  await new Promise((r) => setTimeout(r, 2500));
+  socket.type(instruction('mouse', 200, 200, 0));
+  await typeLine(socket, `cp ~/thinclient_drives/*/hello.txt ${copy}; chmod 644 ${copy}`);
+  await until(() => existsSync(copy) && readFileSync(copy, 'utf8') === 'from the browser', 'the upload on the desktop');
+  await typeLine(socket, `cd ~/thinclient_drives/*/ && cp ${copy} back.txt`);
+  await until(async () => (await user.files(id)).entries.find((e: any) => e.name === 'back.txt')?.size === 16, 'the copy in the drive');
+  assert.equal((await user.download(id, '/back.txt')).body, 'from the browser');
+
+  const { dir } = server.config.exchange!;
+  assert.equal(readdirSync(dir).length, 1);
+  await admin.ok('POST', `/api/records/${id}/end`);
+  await until(() => socket.ended, 'end');
+  await until(() => readdirSync(dir).length === 0, 'the folder to be removed');
+  await server.ctx.db.pool.query('UPDATE policies SET allow_files = false');
 });
 
 test('Windows Guard reports what opens, and rules close it, suspend or end the session', { skip }, async () => {

@@ -39,6 +39,11 @@ export function duration(ms: number | null): string {
   return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
 }
 
+export function bytes(n: number): string {
+  const step = n < 1024 ? 0 : Math.min(3, Math.floor(Math.log2(n) / 10));
+  return `${(n / 1024 ** step).toLocaleString(undefined, { maximumFractionDigits: step ? 1 : 0 })} ${['B', 'KB', 'MB', 'GB'][step]}`;
+}
+
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 export const TYPE: Record<string, string> = { linux: 'Linux', windows: 'Windows', database: 'Database', network: 'Network', web: 'Web application' };
@@ -68,6 +73,9 @@ const ACTIONS: Record<string, string> = {
   'session.replayed': 'Replayed a recording',
   'session.locked': 'Locked session input',
   'session.unlocked': 'Unlocked session input',
+  'file.uploaded': 'Uploaded a file to a server',
+  'file.downloaded': 'Downloaded a file from a server',
+  'file.failed': 'File transfer broken off',
   'credential.added': 'Added an account to the vault',
   'credential.changed': 'Changed an account',
   'credential.removed': 'Removed an account',

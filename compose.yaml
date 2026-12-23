@@ -32,8 +32,10 @@ services:
       KEYRIDIAN_TRUST_PROXY: 'true'
       KEYRIDIAN_GUACD: guacd:4822
       KEYRIDIAN_BROWSER: browser-control:4823
+      KEYRIDIAN_EXCHANGE_DIR: /exchange
     volumes:
       - data:/data
+      - exchange:/exchange
     networks: [internal, desktop, default]
     read_only: true
     tmpfs: [/tmp]
@@ -44,6 +46,10 @@ services:
   guacd:
     image: guacamole/guacd:1.6.0
     restart: unless-stopped
+    # The app comes first, because it gives the folder for files its owner. Both run as user 1000.
+    depends_on: [app]
+    volumes:
+      - exchange:/exchange
     networks: [desktop, outbound]
     read_only: true
     tmpfs: [/tmp, /home/guacd]
@@ -110,4 +116,6 @@ networks:
 volumes:
   db:
   data:
+  # Files of open RDP sessions. Emptied when a session ends.
+  exchange:
   caddy:

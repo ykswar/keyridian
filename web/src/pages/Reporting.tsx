@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { api, useApi } from '../api.ts';
-import { actionLabel, duration, isBadAction, isoDay, OUTCOME, plural, startOf, when } from '../format.ts';
+import { actionLabel, bytes, duration, isBadAction, isoDay, OUTCOME, plural, startOf, when } from '../format.ts';
 import { useLog } from '../log.tsx';
 import { ReplayView } from '../session-view.tsx';
 import { Chips, Dialog, Empty, Field, Figures, PageHead, Problem, useAction, useMe } from '../ui.tsx';
 
-const GROUPS: [string, string][] = [['', 'Everything'], ['login', 'Sign-ins'], ['request', 'Requests'], ['session', 'Sessions'], ['credential', 'Credentials'], ['asset', 'Assets'], ['command', 'Stopped commands'], ['rule', 'Command rules'], ['enclave', 'Enclaves'], ['archetype', 'Archetypes'], ['policy', 'Policies'], ['user', 'People'], ['role', 'Roles'], ['settings', 'Settings']];
+const GROUPS: [string, string][] = [['', 'Everything'], ['login', 'Sign-ins'], ['request', 'Requests'], ['session', 'Sessions'], ['file', 'Files'], ['credential', 'Credentials'], ['asset', 'Assets'], ['command', 'Stopped commands'], ['rule', 'Command rules'], ['enclave', 'Enclaves'], ['archetype', 'Archetypes'], ['policy', 'Policies'], ['user', 'People'], ['role', 'Roles'], ['settings', 'Settings']];
 
 const describe = (detail: Record<string, unknown>) =>
   Object.entries(detail).filter(([k, v]) => v !== '' && v !== null && !['request', 'session'].includes(k)).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(', ');
@@ -315,6 +315,35 @@ function TargetAccess({ period }: { period: Period }) {
   );
 }
 
+function FileReport({ period }: { period: Period }) {
+  const { data, error } = useApi<any[]>(`/reports/files?${query(period)}`);
+  const done = (direction: string) => data?.filter((f) => f.direction === direction && f.status === 'done').length ?? 0;
+  return (
+    <>
+      <Figures items={[
+        { value: done('upload'), label: 'uploaded' }, { value: done('download'), label: 'downloaded' },
+        { value: bytes(data?.reduce((n, f) => n + Number(f.bytes), 0) ?? 0), label: 'moved' }, { value: new Set(data?.map((f) => f.person)).size, label: 'people involved' },
+      ]} />
+      <section className="card col">
+        <ReportHead title="Files" name="files" period={period}>Every file that someone uploaded or downloaded during a session. The CSV file also has the SHA-256 of each file, to recognize it later.</ReportHead>
+        <Problem>{error}</Problem>
+        <Cut rows={data} />
+        <div className="scroll">
+          <table className="log" style={{ minWidth: 900 }}>
+            {!!data?.length && <thead><tr><th>Time</th><th>Who</th><th>Target</th><th>Enclave</th><th>Direction</th><th>File</th><th>Size</th><th>Result</th></tr></thead>}
+            <tbody>
+              {data?.map((f) => (
+                <tr key={f.id}><td className="nowrap">{when(f.at)}</td><td className="name">{f.person}</td><td>{f.account} on {f.asset}<div className="muted tiny">{f.platform}</div></td><td>{f.enclave ?? <span className="muted">None</span>}</td><td>{f.direction === 'upload' ? 'Upload' : 'Download'}</td><td className="mono" style={{ maxWidth: 340, overflowWrap: 'anywhere' }}>{f.path}</td><td className="nowrap">{bytes(Number(f.bytes))}</td><td className={f.status === 'failed' ? 'bad' : ''}>{f.status === 'done' ? 'Complete' : f.status === 'started' ? 'Busy' : f.error}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          {data && !data.length && <Empty>Nobody moved a file in this period.</Empty>}
+        </div>
+      </section>
+    </>
+  );
+}
+
 function ViolationReport({ period }: { period: Period }) {
   const { data, error } = useApi<any[]>(`/reports/violations?${query(period)}`);
   const count = (outcome: string) => data?.filter((v) => v.outcome === outcome).length ?? 0;
@@ -374,7 +403,7 @@ function Usage({ period }: { period: Period }) {
   );
 }
 
-const REPORTS = { compliance: Compliance, people: People, access: TargetAccess, violations: ViolationReport, usage: Usage };
+const REPORTS = { compliance: Compliance, people: People, access: TargetAccess, files: FileReport, violations: ViolationReport, usage: Usage };
 
 export function Reporting() {
   const [tab, setTab] = useState<keyof typeof REPORTS | 'commands' | 'log'>('compliance');
@@ -383,7 +412,7 @@ export function Reporting() {
   return (
     <>
       <PageHead title="Reporting">
-        <Chips label="View" value={tab} options={[['compliance', 'Rotation'], ['people', 'Users'], ['access', 'Access'], ['violations', 'Violations'], ['usage', 'Usage'], ['commands', 'Activity'], ['log', 'Audit log']]} onChange={setTab} />
+        <Chips label="View" value={tab} options={[['compliance', 'Rotation'], ['people', 'Users'], ['access', 'Access'], ['files', 'Files'], ['violations', 'Violations'], ['usage', 'Usage'], ['commands', 'Activity'], ['log', 'Audit log']]} onChange={setTab} />
       </PageHead>
       {Report ? <div className="stack"><PeriodBar value={period} onChange={setPeriod} /><Report period={period} /></div> : tab === 'log' ? <AuditLog /> : <CommandLog />}
     </>

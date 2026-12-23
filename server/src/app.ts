@@ -14,12 +14,14 @@ import type { Context } from './context.ts';
 import { Vault } from './crypto.ts';
 import { Db } from './db.ts';
 import { HttpError } from './errors.ts';
+import { clearExchange } from './files.ts';
 import { Gateway } from './gateway.ts';
 import { Health } from './health.ts';
 import { RecordingStore } from './recorder.ts';
 import { Rotator } from './rotation.ts';
 import { authRoutes } from './routes/auth.ts';
 import { controlRoutes } from './routes/control.ts';
+import { fileRoutes } from './routes/files.ts';
 import { insightRoutes } from './routes/insight.ts';
 import { inventoryRoutes } from './routes/inventory.ts';
 import { recordRoutes } from './routes/records.ts';
@@ -61,11 +63,12 @@ export async function buildApp(config: Config): Promise<{ app: FastifyInstance; 
   const rotator = new Rotator(db, vault, audit, app.log);
   const rules = new CommandRules(db);
   await rules.load();
-  const gateway = new Gateway({ rules, guacd: config.guacd, browser: config.browser, db, vault, audit, store, settings, log: app.log });
+  const gateway = new Gateway({ rules, guacd: config.guacd, browser: config.browser, exchange: config.exchange, db, vault, audit, store, settings, log: app.log });
   const access = new Access(db, audit, gateway, settings);
   const logins = new Logins(db, settings, config);
   const ctx: Context = { config, db, vault, audit, settings, logins, store, rules, rotator, gateway, health, access };
   await closeOrphans(db, audit, store);
+  if (config.exchange) await clearExchange(config.exchange).catch((error) => app.log.error({ err: error }, 'the folder for files cannot be used'));
 
   app.setErrorHandler((error: Error & { statusCode?: number }, req, reply) => {
     if (error instanceof HttpError) return reply.code(error.status).send({ code: error.code, message: error.message });
@@ -97,6 +100,7 @@ export async function buildApp(config: Config): Promise<{ app: FastifyInstance; 
     await controlRoutes(api, ctx);
     await insightRoutes(api, ctx);
     await reportRoutes(api, ctx);
+    await api.register((files) => fileRoutes(files, ctx));
   });
 
   const hasWeb = existsSync(config.webDir);

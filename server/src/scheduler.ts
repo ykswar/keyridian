@@ -79,6 +79,7 @@ async function cleanup({ db, audit, store, settings }: Deps): Promise<void> {
 
 /** Sessions that were open when the process stopped are over: the connection went with it. */
 export async function closeOrphans(db: Db, audit: Audit, store: RecordingStore): Promise<void> {
+  await db.pool.query("UPDATE session_files SET status = 'failed', error = 'Keyridian restarted' WHERE status = 'started'");
   const open = await db.rows<{ id: string }>('SELECT id FROM sessions WHERE ended_at IS NULL');
   for (const { id } of open) {
     const bytes = await store.size(id).catch(() => 0);
