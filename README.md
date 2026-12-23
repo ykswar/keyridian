@@ -14,7 +14,7 @@ Privileged access management: a vault for admin accounts, approval before use, r
 | Assets | Onboard servers, group them in enclaves (server groups) and archetypes (platforms), check whether they answer, confirm SSH host keys and RDP certificates |
 | Credentials | Encrypted vault for passwords and SSH keys, rotation for Linux and PostgreSQL |
 | Policies | Approvals, longest access, tickets, rotation schedule, who may ask, and command rules that block a command, suspend or end the session |
-| Violations | Only the commands that a command rule stopped: who, where, which rule and what happened, with replay, unlock and CSV export |
+| Violation Center | Only the commands that a command rule stopped: who, where, which rule and what happened, with replay, unlock and CSV export |
 | Users & Roles | People, built-in and custom roles, two-step sign-in (TOTP) |
 | Healthcheck | Real checks of every connection between modules, with 24 hours of history |
 | Reporting | Searchable audit log, tamper check, command log, user matrix (who may ask for what), CSV export, usage and rotation reports |

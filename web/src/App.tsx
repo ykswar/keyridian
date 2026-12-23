@@ -40,7 +40,7 @@ const MENU: Item[] = [
   { path: '/assets', label: 'Assets', icon: 'assets', group: 'Inventory', page: Assets, needs: 'assets.view' },
   { path: '/credentials', label: 'Credentials', icon: 'credentials', group: 'Inventory', page: Credentials, needs: 'assets.view' },
   { path: '/policies', label: 'Policies', icon: 'policies', group: 'Control', page: Policies, needs: 'assets.view' },
-  { path: '/violations', label: 'Violations', icon: 'violations', group: 'Control', page: Violations, needs: 'records.view' },
+  { path: '/violations', label: 'Violation Center', icon: 'violations', group: 'Control', page: Violations, needs: 'records.view' },
   { path: '/users', label: 'Users & Roles', icon: 'users', group: 'Control', page: Users, needs: 'users.manage' },
   { path: '/healthcheck', label: 'Healthcheck', icon: 'health', group: 'System', page: Healthcheck, needs: 'health.view' },
   { path: '/reporting', label: 'Reporting', icon: 'reporting', group: 'System', page: Reporting, needs: 'reports.view' },

@@ -19,7 +19,7 @@ export function Violations() {
   });
   return (
     <>
-      <PageHead title="Violations"><a className="btn" href={`/api/violations/export.csv?${filter}`} download>Export CSV</a></PageHead>
+      <PageHead title="Violation Center"><a className="btn" href={`/api/violations/export.csv?${filter}`} download>Export CSV</a></PageHead>
       <div className="stack">
         <Figures items={[
           { value: counts?.block ?? 0, label: 'blocked, last 30 days' },
