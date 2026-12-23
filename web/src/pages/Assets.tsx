@@ -42,7 +42,7 @@ function AssetForm({ asset, enclaves, archetypes, onClose, onDone }: { asset?: a
         <Field label="Address"><input className="input" required placeholder="10.10.3.44" value={form.address} onChange={(e) => set({ address: e.target.value })} /></Field>
         <Field label="Port"><input className="input" required type="number" min={1} max={65535} value={form.port} onChange={(e) => set({ port: Number(e.target.value) })} /></Field>
       </div>
-      {archetype?.protocol === 'rdp' && <div className="notice warn">The server needs Network Level Authentication or TLS.  For a domain account, use DOMAIN\\name as the username.</div>}
+      {archetype?.protocol === 'rdp' && <div className="notice warn">The server needs Network Level Authentication or TLS.  For a domain account, use DOMAIN\name as the username.</div>}
       {archetype?.protocol === 'rdp' && archetype.type === 'windows' && <>
         <Check label="Rotate the passwords of local accounts, over the SSH server of Windows" checked={form.rotationPort !== null} onChange={(on) => set({ rotationPort: on ? 22 : null })} />
         {form.rotationPort !== null && <Field label="SSH port on the Windows server" hint="Prepare the server first: Rotation setup, in the list of assets. A service, scheduled task or program that uses a rotated account needs the new password too."><input className="input" required type="number" min={1} max={65535} value={form.rotationPort} onChange={(e) => set({ rotationPort: Number(e.target.value) })} /></Field>}
