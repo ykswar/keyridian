@@ -2,6 +2,7 @@ import { StringDecoder } from 'node:string_decoder';
 import type { FastifyBaseLogger } from 'fastify';
 import type { WebSocket } from 'ws';
 import type { Client } from 'ssh2';
+import { STILL_ALLOWED } from './access.ts';
 import type { Actor, Audit } from './audit.ts';
 import { CommandReader, HIDDEN, RUNS_LINE } from './commands.ts';
 import type { CommandRule, CommandRules, Scope } from './commands.ts';
@@ -122,7 +123,7 @@ export class Gateway {
       `SELECT r.id, r.expires_at, r.credential_id, c.username, c.kind, c.secret, a.name AS asset_name, a.address, a.port, a.protocol, a.host_key, a.type, a.enclave_id, a.archetype_id, a.id AS asset_id, a.guard_seen_at,
               a.web_url, a.web_hosts, a.web_user_field, a.web_password_field, a.web_submit_button
        FROM requests r JOIN credentials c ON c.id = r.credential_id JOIN assets a ON a.id = c.asset_id
-       WHERE r.id = $1 AND r.requester_id = $2 AND r.mode = 'session' AND r.status = 'approved' AND r.expires_at > now()`,
+       WHERE r.id = $1 AND r.requester_id = $2 AND r.mode = 'session' AND r.status = 'approved' AND r.expires_at > now() AND ${STILL_ALLOWED}`,
       [requestId, userId],
     );
     if (!grant) throw new HttpError(403, 'forbidden', 'This access is not approved or has already ended.');
@@ -615,7 +616,7 @@ export class Gateway {
     const valid = new Set(
       (
         await this.#db.rows<{ id: string }>(
-          "SELECT r.id FROM requests r JOIN users u ON u.id = r.requester_id WHERE r.id = ANY($1) AND r.status = 'approved' AND u.active",
+          `SELECT r.id FROM requests r JOIN users u ON u.id = r.requester_id WHERE r.id = ANY($1) AND r.status = 'approved' AND u.active AND ${STILL_ALLOWED}`,
           [live.map((l) => l.requestId)],
         )
       ).map((r) => r.id),

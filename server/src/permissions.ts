@@ -1,5 +1,6 @@
 export const PERMISSIONS = {
   'requests.create': 'Ask for access and open approved sessions',
+  'access.direct': 'Open any account at once, without a request or approval',
   'requests.approve': 'Approve or deny requests from other people',
   'records.view': 'Watch live sessions and replay recordings of everyone',
   'records.control': 'Lock input and end live sessions',

@@ -36,7 +36,7 @@ interface Item {
 const MENU: Item[] = [
   { path: '/', label: 'Dashboard', icon: 'dashboard', group: '', page: Dashboard },
   { path: '/requests', label: 'Requests', icon: 'requests', group: 'Access', page: Requests },
-  { path: '/records', label: 'Records', icon: 'records', group: 'Access', page: Records },
+  { path: '/records', label: 'Records', icon: 'records', group: 'Access', page: Records, needs: 'records.view' },
   { path: '/assets', label: 'Assets', icon: 'assets', group: 'Inventory', page: Assets, needs: 'assets.view' },
   { path: '/credentials', label: 'Credentials', icon: 'credentials', group: 'Inventory', page: Credentials, needs: 'assets.view' },
   { path: '/policies', label: 'Policies', icon: 'policies', group: 'Control', page: Policies, needs: 'assets.view' },

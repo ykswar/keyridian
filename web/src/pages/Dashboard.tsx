@@ -38,7 +38,6 @@ function LiveSessions() {
   const { error, run, busy } = useAction();
   const live = (data ?? []).filter((r) => r.live);
   const current = live.find((r) => r.id === picked) ?? live[0];
-  const watchable = me.can('records.view');
 
   return (
     <section className="col" style={{ flex: '2.2 1 520px' }}>
@@ -55,7 +54,7 @@ function LiveSessions() {
               </div>
               <span className="key small"><span className="dot" />{current.live.lockedBy ? 'Suspended by a rule' : current.live.locked ? 'Recording, input locked' : 'Recording'}</span>
             </div>
-            {watchable && <Watch key={current.id} session={current} onEnd={reload} />}
+            <Watch key={current.id} session={current} onEnd={reload} />
             <div className="row" style={{ padding: '12px 16px' }}>
               <span className="small soft" style={{ flex: '1 1 180px' }}>Access ends at {clock(current.live.expiresAt)}, {timeLeft(current.live.expiresAt)}</span>
               {me.can('records.control') && (
@@ -63,7 +62,7 @@ function LiveSessions() {
                   {current.live.locked ? 'Unlock input' : 'Lock input'}
                 </button>
               )}
-              {(me.can('records.control') || current.user_id === me.id) && (
+              {me.can('records.control') && (
                 <button className="btn danger" disabled={busy} onClick={() => run(async () => { await api('POST', `/records/${current.id}/end`); await reload(); })}>End session</button>
               )}
             </div>
@@ -127,6 +126,7 @@ function MyAccess() {
           <div className="ask" key={r.id}>
             <div className="strong">{r.account} on {r.asset}</div>
             <div className="small soft">{r.status === 'approved' ? timeLeft(r.expires_at) : 'Waiting for approval'}</div>
+            {r.status === 'approved' && r.mode === 'session' && (r.live_session ? <div className="small muted">Session open</div> : <div><a className="btn primary sm" href={`/session/${r.id}`} target="_blank" rel="noreferrer">Connect</a></div>)}
           </div>
         ))}
         <p style={{ padding: '13px 0' }}><Link to="/requests">{mine.length ? 'Open my requests' : 'Ask for access'}</Link></p>
@@ -170,8 +170,8 @@ function FirstSteps() {
       <ol className="soft" style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 6 }}>
         <li><Link to="/assets">Onboard a server</Link> and confirm its host key.</li>
         <li><Link to="/credentials">Add an account</Link> on that server to the vault.</li>
-        <li><Link to="/users">Add a second person</Link> who can approve, because nobody approves their own request.</li>
-        <li><Link to="/requests">Ask for access</Link> and open a recorded session.</li>
+        <li>Press Connect next to the account to open a recorded session.</li>
+        <li><Link to="/users">Add the people</Link> who will ask for access. You approve their requests here.</li>
       </ol>
     </section>
   );
@@ -189,13 +189,13 @@ export function Dashboard() {
       {c && (
         <div className="stack">
           <Figures items={[
-            { value: c.live, label: `${c.live === 1 ? 'session' : 'sessions'} live, all recorded` },
+            { value: c.live, label: me.can('records.view') ? `${c.live === 1 ? 'session' : 'sessions'} live, all recorded` : 'of your sessions open' },
             { value: c.pending, label: approver ? 'requests waiting for you' : 'of your requests waiting' },
             ...(c.accounts !== undefined ? [{ value: c.accounts.toLocaleString(), label: 'accounts in the vault' }, { value: c.failed, label: 'password rotations failed', tone: c.failed ? 'bad' as const : '' as const }] : []),
           ]} />
           {c.accounts === 0 && me.can('credentials.manage') && <FirstSteps />}
           <div className="split">
-            <LiveSessions />
+            {me.can('records.view') && <LiveSessions />}
             {approver ? <Approvals onDecided={reload} /> : me.can('requests.create') && <MyAccess />}
           </div>
           <div className="split">

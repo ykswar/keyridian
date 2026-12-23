@@ -2,8 +2,6 @@ import type { FastifyInstance } from 'fastify';
 import { Readable } from 'node:stream';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
-import type { User } from '../auth.ts';
-import { can } from '../auth.ts';
 import { instruction, Timeline } from '../desktop.ts';
 import type { Context } from '../context.ts';
 import { conflict, HttpError, notFound } from '../errors.ts';
@@ -20,25 +18,25 @@ const LIST = `
 export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<void> {
   const { db, audit, vault, gateway, store } = ctx;
 
-  const visible = async (id: string, user: User) => {
+  const find = async (id: string) => {
     const row = await db.one('SELECT s.*, c.username || \' on \' || a.name AS label, u.display_name AS person FROM sessions s JOIN users u ON u.id = s.user_id JOIN credentials c ON c.id = s.credential_id JOIN assets a ON a.id = c.asset_id WHERE s.id = $1', [id]);
-    if (!row || (row.user_id !== user.id && !can(user, 'records.view'))) throw notFound('Session');
+    if (!row) throw notFound('Session');
     return row;
   };
 
-  app.get('/api/records', { config: { access: 'any' } }, async (req) => {
+  app.get('/api/records', { config: { access: 'records.view' } }, async (req) => {
     const q = parse(z.object({ q: z.string().max(100).default('') }), req.query);
     const rows = await db.rows(
-      `${LIST} WHERE ($1 OR s.user_id = $2) AND strpos(lower(concat_ws(' ', u.display_name, c.username, a.name, r.ticket)), lower($3)) > 0
+      `${LIST} WHERE strpos(lower(concat_ws(' ', u.display_name, c.username, a.name, r.ticket)), lower($1)) > 0
        ORDER BY (s.ended_at IS NULL) DESC, s.started_at DESC LIMIT 200`,
-      [can(req.user, 'records.view'), req.user.id, q.q.trim()],
+      [q.q.trim()],
     );
     return rows.map((row) => ({ ...row, live: gateway.state(row.id) }));
   });
 
-  app.get('/api/records/:id/replay', { config: { access: 'any' } }, async (req, reply) => {
+  app.get('/api/records/:id/replay', { config: { access: 'records.view' } }, async (req, reply) => {
     const { id } = parse(idParam, req.params);
-    const row = await visible(id, req.user);
+    const row = await find(id);
     if (row.kind !== 'terminal') throw conflict('This is a desktop recording.');
     if (!row.ended_at) throw conflict('This session is still live.');
     if (!row.recording_key) throw new HttpError(410, 'gone', 'This recording was removed by the retention rule or was never made.');
@@ -49,9 +47,9 @@ export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<
   });
 
   /** A desktop recording as one stream of Guacamole instructions. It is checked from end to end before the first byte goes out. */
-  app.get('/api/records/:id/desktop', { config: { access: 'any' } }, async (req, reply) => {
+  app.get('/api/records/:id/desktop', { config: { access: 'records.view' } }, async (req, reply) => {
     const { id } = parse(idParam, req.params);
-    const row = await visible(id, req.user);
+    const row = await find(id);
     if (row.kind !== 'desktop') throw conflict('This is a terminal recording.');
     if (!row.ended_at) throw conflict('This session is still live.');
     if (!row.recording_key) throw new HttpError(410, 'gone', 'This recording was removed by the retention rule or was never made.');
@@ -68,9 +66,9 @@ export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<
     })()));
   });
 
-  app.get('/api/records/:id/commands', { config: { access: 'any' } }, async (req) => {
+  app.get('/api/records/:id/commands', { config: { access: 'records.view' } }, async (req) => {
     const { id } = parse(idParam, req.params);
-    await visible(id, req.user);
+    await find(id);
     return db.rows('SELECT id, at, offset_ms, command, outcome, rule FROM session_commands WHERE session_id = $1 ORDER BY id LIMIT 5000', [id]);
   });
 
@@ -81,10 +79,8 @@ export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<
     return { locked };
   });
 
-  app.post('/api/records/:id/end', { config: { access: 'any' } }, async (req) => {
+  app.post('/api/records/:id/end', { config: { access: 'records.control' } }, async (req) => {
     const { id } = parse(idParam, req.params);
-    const row = await visible(id, req.user);
-    if (row.user_id !== req.user.id && !can(req.user, 'records.control')) throw notFound('Session');
     if (!gateway.state(id)) throw conflict('This session has already ended.');
     await gateway.end(id, `Ended by ${req.user.name}`, req.user);
     return { ok: true };
@@ -96,7 +92,7 @@ export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<
     socket.close(1000);
   };
 
-  app.get('/api/terminal', { websocket: true, config: { access: 'requests.create' } }, async (socket, req) => {
+  app.get('/api/terminal', { websocket: true, config: { access: ['requests.create', 'access.direct'] } }, async (socket, req) => {
     try {
       const q = parse(z.object({ request: uuid, cols: z.string().optional(), rows: z.string().optional(), width: z.string().optional(), height: z.string().optional() }), req.query);
       await gateway.open(socket, q.request, req.user, clampSize(q.cols, q.rows, q.width, q.height));
@@ -108,7 +104,7 @@ export async function recordRoutes(app: FastifyInstance, ctx: Context): Promise<
   app.get('/api/records/:id/watch', { websocket: true, config: { access: 'records.view' } }, async (socket, req) => {
     try {
       const { id } = parse(idParam, req.params);
-      const row = await visible(id, req.user);
+      const row = await find(id);
       await audit.log(req.user, 'session.watched', row.label, { session: id, user: row.person });
       await gateway.watch(id, socket, req.user.loginHash);
     } catch (error) {

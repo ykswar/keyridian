@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, useApi } from '../api.ts';
 import { when } from '../format.ts';
+import { Reveal } from './Requests.tsx';
 import { Check, Chips, Confirm, Empty, Field, Figures, FormDialog, PageHead, Problem, useAction, useMe } from '../ui.tsx';
 
 const managerHint = (type: string) => `Manager account: Keyridian uses it to change the passwords of the other accounts on this asset. It must be ${type === 'windows' ? 'a local administrator' : 'root or have sudo rights for chpasswd'}.`;
@@ -69,6 +70,8 @@ function RotationState({ c }: { c: any }) {
   return <>{when(c.last_rotated_at, 'Not yet')}</>;
 }
 
+const OPENS = ['ssh', 'rdp', 'web'];
+
 export function Credentials() {
   const me = useMe();
   const manage = me.can('credentials.manage');
@@ -78,6 +81,7 @@ export function Credentials() {
   const [show, setShow] = useState<'all' | 'failed' | 'due'>('all');
   const [dialog, setDialog] = useState<{ kind: 'add' | 'change' | 'remove'; account?: any } | null>(null);
   const [message, setMessage] = useState('');
+  const [revealing, setRevealing] = useState<any>(null);
   const action = useAction();
   const all = data ?? [];
   const failed = (c: any) => ['failed', 'uncertain'].includes(c.rotation_state);
@@ -86,6 +90,24 @@ export function Credentials() {
   const close = () => setDialog(null);
   const done = () => { close(); void reload(); };
   const act = (work: () => Promise<string>) => { setMessage(''); return action.run(async () => { try { setMessage(await work()); } finally { await reload(); } }); };
+
+  const connect = (c: any) => {
+    // The tab has to open during the click, or the browser blocks it.
+    const tab = window.open('about:blank', '_blank');
+    if (tab) tab.opener = null;
+    void act(async () => {
+      try {
+        const { id } = await api('POST', '/requests/direct', { credentialId: c.id, mode: 'session' });
+        if (!tab) throw new Error('The browser blocked the new tab. Allow pop-ups for this address, then press Connect again.');
+        tab.location.href = `/session/${id}`;
+      } catch (e) {
+        tab?.close();
+        throw e;
+      }
+      return `${c.username} on ${c.asset} opened in a new tab. The session is recorded.`;
+    });
+  };
+  const reveal = (c: any) => action.run(async () => setRevealing({ ...c, id: (await api('POST', '/requests/direct', { credentialId: c.id, mode: 'reveal' })).id, account: c.username }));
 
   return (
     <>
@@ -105,7 +127,7 @@ export function Credentials() {
             <Chips label="Show" value={show} onChange={setShow} options={[['all', 'All'], ['due', 'Due'], ['failed', 'Failed']]} />
           </div>
           <div className="scroll">
-            <table className="log" style={{ minWidth: 900 }}>
+            <table className="log" style={{ minWidth: 1080 }}>
               <thead><tr><th>Account</th><th>Asset</th><th>Kind</th><th>Policy</th><th>Last rotation</th><th>Next rotation</th><th /></tr></thead>
               <tbody>
                 {shown.map((c) => (
@@ -115,6 +137,10 @@ export function Credentials() {
                     <td style={{ maxWidth: 280 }}><RotationState c={c} /></td>
                     <td>{c.rotatable ? when(c.next_rotation_at, 'No schedule') : ''}</td>
                     <td className="actions">
+                      {me.can('access.direct') && <>
+                        {OPENS.includes(c.protocol) && <button className="btn primary sm" disabled={action.busy} onClick={() => connect(c)}>Connect</button>}
+                        {c.allow_reveal && <button className="link" disabled={action.busy} onClick={() => reveal(c)}>Show {c.kind === 'ssh_key' ? 'key' : 'password'}</button>}
+                      </>}
                       {manage && <>
                         {c.protocol !== 'web' && <button className="link" disabled={action.busy} onClick={() => act(async () => {
                           const r = await api('POST', `/credentials/${c.id}/test`);
@@ -138,6 +164,7 @@ export function Credentials() {
           </div>
         </section>
       </div>
+      {revealing && <Reveal request={revealing} onClose={() => setRevealing(null)} />}
       {dialog?.kind === 'add' && <AddAccount onClose={close} onDone={done} />}
       {dialog?.kind === 'change' && <ChangeAccount account={dialog.account} onClose={close} onDone={done} />}
       {dialog?.kind === 'remove' && <Confirm title={`Remove ${dialog.account.username} on ${dialog.account.asset}`} text="This deletes the stored secret for good. If Keyridian rotated it, nobody else knows the password, so set a new one on the server first." action="Delete from the vault" onClose={close} onDone={done} onConfirm={() => api('DELETE', `/credentials/${dialog.account.id}`)} />}

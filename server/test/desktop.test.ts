@@ -108,15 +108,15 @@ test('a desktop session works, is watched, locked, recorded and replayed', { ski
   await admin.ok('POST', `/api/records/${id}/end`);
   assert.match(await until(() => socket.ended, 'end'), /Ended by Ada Admin/);
   await until(() => watcher.ws.readyState === watcher.ws.CLOSED, 'watcher to be cut off');
-  const record = await until(async () => (await user.ok('GET', '/api/records')).find((r: any) => r.id === id && r.ended_at), 'saved record');
+  const record = await until(async () => (await admin.ok('GET', '/api/records')).find((r: any) => r.id === id && r.ended_at), 'saved record');
   assert.deepEqual([record.kind, record.recording_state], ['desktop', 'complete']);
-  const replay = await user.call('GET', `/api/records/${id}/desktop`);
+  const replay = await admin.call('GET', `/api/records/${id}/desktop`);
   assert.equal(replay.status, 200);
   const opcodes = new Set<string>();
   assert.equal(new Framer().push(replay.body, (e) => opcodes.add(e[0])), replay.body);
   for (const opcode of ['size', 'sync', 'mouse']) assert.ok(opcodes.has(opcode), opcode);
   assert.ok(!replay.body.includes('Desk-start-1'));
-  assert.equal((await user.call('GET', `/api/records/${id}/replay`)).status, 409);
+  assert.equal((await admin.call('GET', `/api/records/${id}/replay`)).status, 409);
   assert.equal((await admin.ok('GET', '/api/audit?group=session')).filter((e: any) => e.action === 'session.replayed').length, 1);
 });
 
@@ -177,7 +177,7 @@ test('Windows Guard reports what opens, and rules close it, suspend or end the s
   const violations = await admin.ok('GET', '/api/violations');
   assert.deepEqual(violations.map((v: any) => [v.outcome, v.kind]), [['terminate', 'desktop'], ['suspend', 'desktop'], ['suspend', 'desktop'], ['block', 'desktop']]);
   // Browsers and the recording never see the guard's channel.
-  const replay = (await user.call('GET', `/api/records/${id}/desktop`)).body;
+  const replay = (await admin.call('GET', `/api/records/${id}/desktop`)).body;
   for (const text of [socket.output, watcher.output, replay]) assert.ok(!text.includes('KRGUARD'));
   await admin.ok('POST', `/api/assets/${assetId}/forget-guard`);
   assert.equal((await admin.ok('GET', '/api/assets'))[0].guard_seen_at, null);

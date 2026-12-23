@@ -161,15 +161,14 @@ test('a session runs, is watched, locked, recorded and replayed', async () => {
 
   await admin.ok('POST', `/api/records/${id}/end`);
   assert.match(await until(() => socket.ended, 'end'), /Ended by Ada Admin/);
-  const record = await until(async () => (await user.ok('GET', '/api/records')).find((r: any) => r.id === id && r.ended_at), 'saved record');
+  const record = await until(async () => (await admin.ok('GET', '/api/records')).find((r: any) => r.id === id && r.ended_at), 'saved record');
   assert.equal(record.recording_state, 'complete');
-  const replay = await user.ok('GET', `/api/records/${id}/replay`);
+  const replay = await admin.ok('GET', `/api/records/${id}/replay`);
   assert.equal(replay.complete, true);
   const shown = replay.events.filter((e: any) => e[1] === 'o').map((e: any) => e[2]).join('');
   assert.ok(shown.includes('hello-42') && shown.includes('after-4'));
 
-  const { client: other } = await addPerson(server, admin, 'other', 'User');
-  assert.equal((await other.call('GET', `/api/records/${id}/replay`)).status, 404);
+  assert.equal((await user.call('GET', `/api/records/${id}/replay`)).status, 403);
   const { client: approver } = await addPerson(server, admin, 'boss', 'Approver');
   await approver.ok('GET', `/api/records/${id}/replay`);
 });
@@ -237,7 +236,7 @@ test('command rules stop a line before it runs, and every command is logged', as
   for (const line of ['run: echo ready-$((1+1))', 'block: printf blocked-%s one', 'run: echo printf; true', 'block: printf; true', 'run: (hidden input)', 'suspend: sudo expr 40 + 2', 'terminate: true && seq 3']) assert.ok(lines.includes(line), `${line} in ${JSON.stringify(lines)}`);
   assert.ok(!JSON.stringify(log).includes('hunter2'));
 
-  const record = (await user.ok('GET', '/api/records')).find((r: any) => r.id === id);
+  const record = (await admin.ok('GET', '/api/records')).find((r: any) => r.id === id);
   assert.equal(record.violations, 5);
   assert.equal((await admin.ok('GET', '/api/commands?outcome=stopped&q=expr'))[0].rule, 'No suspended');
   const { client: approver } = await addPerson(server, admin, 'watcher', 'Approver');
@@ -251,6 +250,26 @@ test('command rules stop a line before it runs, and every command is logged', as
   const replay = await admin.ok('GET', `/api/records/${id}/replay`);
   assert.ok(JSON.stringify(replay.events).includes('Session ended by the rule'));
   for (const r of await admin.ok('GET', '/api/command-rules')) await admin.ok('DELETE', `/api/command-rules/${r.id}`);
+});
+
+test('direct access of an administrator is recorded, follows the rules and ends with the session', async () => {
+  const { id: rule } = await admin.ok('POST', '/api/command-rules', { name: 'No restarts for anyone', kind: 'command', patterns: ['reboot'], action: 'block', enclaveIds: [] });
+  const { id: request } = await admin.ok('POST', '/api/requests/direct', { credentialId: accounts.krapp, mode: 'session' });
+  const stranger = user.socket(`/api/terminal?request=${request}`);
+  assert.match(await until(() => stranger.ended, 'refusal'), /not approved/);
+  const socket = admin.socket(`/api/terminal?request=${request}`);
+  await until(() => socket.ready ?? socket.ended, 'shell');
+  assert.ok(socket.ready, socket.ended);
+  socket.type('reboot\n');
+  await until(() => socket.messages.some((m) => JSON.stringify(m).includes('No restarts for anyone')), 'blocked command');
+  await admin.ok('POST', `/api/records/${socket.ready!.id}/end`);
+  const record = await until(async () => (await admin.ok('GET', '/api/records')).find((r: any) => r.id === socket.ready!.id && r.ended_at), 'saved record');
+  assert.deepEqual([record.person, record.violations, record.recording_state], ['Ada Admin', 1, 'complete']);
+  await server.ctx.db.pool.query("UPDATE requests SET created_at = now() - interval '5 minutes' WHERE id = $1", [request]);
+  await server.ctx.db.pool.query("UPDATE sessions SET ended_at = now() - interval '3 minutes' WHERE request_id = $1", [request]);
+  await server.ctx.access.expireDue();
+  assert.equal((await admin.ok('GET', `/api/requests/${request}`)).status, 'finished');
+  await admin.ok('DELETE', `/api/command-rules/${rule}`);
 });
 
 test('revoking, expiry and blocking a person cut a live session', async () => {
